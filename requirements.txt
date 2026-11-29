@@ -1,0 +1,5 @@
+# 추론(infer.py)에 필요한 패키지. Python 3.12에서 확인했습니다.
+# GPU(CUDA 13.2)로 돌리려면 torch를 README의 명령으로 따로 설치하세요. CPU만 쓰면 아래 그대로 설치하면 됩니다.
+torch==2.15.0
+numpy==2.5.5
+soundfile==0.14.0

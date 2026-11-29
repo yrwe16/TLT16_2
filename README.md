@@ -3,6 +3,15 @@
 잡음 섞인 16 kHz 모노 음성(noisy)에서 배경 잡음을 줄이는 딥러닝 모델입니다.
 `input/`의 모든 WAV를 처리해 `output/`에 **같은 파일명, 16 kHz 모노, 같은 표본 수**로 저장합니다.
 
+## 제출 정보
+
+| 항목 | 값 |
+| :--- | :--- |
+| 팀명 | 저희가왜마지막이조 |
+| 제출 회차 | 1차 |
+| 제출 버전 | git 태그 `submission-1` (`git checkout submission-1`) |
+| 실행 | `pip install -r requirements.txt` 후 `python infer.py` (자세한 내용은 1·2절) |
+
 ## 현재 제출 모델
 
 | 항목 | 값 |
@@ -44,16 +53,39 @@ TTA만의 효과(PCS 0.3 기준): 부호 반전 2회 3.4959, shift 4회 3.4960, 
 - 학습: Windows 11, NVIDIA RTX 4090, Python 3.12, PyTorch 2.15.0+cu132
 - 추론: **GPU가 없으면 자동으로 CPU에서 실행**됩니다. CPU 추론도 GPU와 같은 점수를 확인했습니다.
 
+### 설치 (추론만)
+
 ```bash
-conda env create -f environment.yml
-conda activate denoise
-# GPU (CUDA 13.2)
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu132
-# 또는 CPU만
-pip install torch
+git lfs install                       # 처음 한 번
+git clone https://github.com/yrwe16/TLT16_2.git
+cd TLT16_2
+git lfs pull                          # 가중치(*.pt) 실제 파일 받기
+python -m venv .venv                  # Python 3.12 권장
+# Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt       # torch 2.15.0(CPU), numpy 2.5.5, soundfile 0.14.0
+# GPU(CUDA 13.2)로 돌리려면 torch만 다시 설치:
+# pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132
 ```
 
-가중치는 Git LFS로 저장되어 있습니다. 클론 전에 `git lfs install`을 한 번 실행하거나, 클론 후 `git lfs pull`로 받으세요.
+추론은 `torch`, `numpy`, `soundfile`만 씁니다. `weights/*.pt`가 수백 바이트짜리 텍스트라면 LFS 파일을 아직 받지 않은 것이니 `git lfs pull`을 실행하세요.
+
+### 설치 (학습·평가까지)
+
+```bash
+pip install -r requirements-train.txt   # + pandas 3.1.1, pesq 0.0.4
+# 또는 conda: conda env create -f environment.yml && conda activate denoise
+```
+
+`pesq`는 PyPI에 소스만 있어 Windows에서는 C 컴파일러가 필요합니다. 설치가 안 되면 `conda install -c conda-forge pesq=0.0.4`를 쓰세요.
+
+### 추론 시간 (테스트 483개 기준 추정)
+
+| 장치 | 파일당 | 483개 |
+| :--- | :--- | :--- |
+| CPU (24코어, 측정) | 약 13초 | 약 1시간 45분 |
+| GPU (RTX 4090, 측정) | 약 0.26초 | 약 2분 |
+
+TTA(8회 복원)를 켜 두었기 때문에 CPU에서 오래 걸립니다. 진행 상황은 50개마다 출력됩니다.
 
 ## 2. 추론 (제출 형식)
 

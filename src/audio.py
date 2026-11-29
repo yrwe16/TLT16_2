@@ -14,7 +14,6 @@ if sys.platform == "win32" and (Path(sys.prefix) / "conda-meta").is_dir():
 
 import numpy as np
 import soundfile as sf
-from pesq import pesq
 
 SAMPLE_RATE = 16_000
 
@@ -36,6 +35,7 @@ def write_wav(path, samples):
 
 
 def pesq_wb(clean, estimate):
+    from pesq import pesq  # 평가·학습에서만 필요하므로 추론(infer.py)은 pesq 없이 동작한다
     score = float(pesq(SAMPLE_RATE, clean, estimate, mode="wb"))
     if not np.isfinite(score) or score < 0:
         raise ValueError(f"유효하지 않은 PESQ-WB 점수: {score}")

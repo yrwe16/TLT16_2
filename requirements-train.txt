@@ -1,0 +1,6 @@
+# 학습·평가(finetune_mpsenet.py, evaluate.py, selftest_validation.py, train.py)에 추가로 필요한 패키지.
+# pesq는 PyPI에 소스만 있어 Windows에서는 C 컴파일러가 필요합니다. 어려우면 conda-forge로 설치하세요:
+#   conda install -c conda-forge pesq=0.0.4
+-r requirements.txt
+pandas==3.1.1
+pesq==0.0.4
