@@ -9,7 +9,16 @@
 - --sisdr-weight: 음의 SI-SDR(dB) 손실 가중치(0이면 끔).
 - --pesq-loss-weight: 미분 가능한 PESQ 손실(src/torch_pesq, torch-pesq 이식본) 가중치(0이면 끔).
   무음 등으로 값이 유한하지 않은 샘플은 그 배치에서 제외한다.
-매 epoch 끝에 검증 164개 전체(3초, batch 1)의 PESQ-WB를 계산해 최고 가중치를 runs/<name>/g_best 에 저장.
+- 잡음 일반화(HANDOFF 4단계) 옵션. 모두 기본값이면 꺼져 있고 기존 동작과 같다.
+  --exclude-noise-codes FILE: 이 잡음 코드의 학습 쌍을 학습·리믹싱 잡음 원천에서 모두 뺀다.
+  --ext-noise PATH:W ...: build_ext_noise.py 캐시와 가중치. 리믹싱 샘플마다 --ext-noise-prob 확률로
+    강의 잡음 대신 외부 잡음(가중치대로 고름)을 쓴다.
+  --noise-aug: 잡음에만 무작위 EQ(±9 dB 완만한 곡선), 속도 0.9~1.1, 두 잡음 합산(30%), 이득 포락선(50%).
+  --l2sp-weight λ: λ·Σ‖θ−θ_init‖² 로 시작 가중치 쪽으로 당긴다.
+  --grad-accum K: K개 micro-batch의 기울기를 모아 한 번 갱신한다. --batch-size 1과 함께 쓰면
+    legacy 어텐션(batch_first=False)에서 생기는 학습/추론 불일치(batch 4가 한 시퀀스로 이어짐)가 없어진다.
+  --val-data-root/--val-split: 조기 종료·g_best 선택용 검증셋. --monitor-split: 기록만 하는 검증셋(선택에 안 씀).
+매 epoch 끝에 검증셋 전체(batch 1)의 PESQ-WB를 계산해 최고 가중치를 runs/<name>/g_best 에 저장.
 
 예) python finetune_mpsenet.py --run-name ft_dns_remix --remix-prob 0.5
 """
@@ -60,6 +69,16 @@ def parse_args():
     p.add_argument("--save-every-epoch", action="store_true", help="epoch마다 g_ep<N>(원본)·g_ep<N>_ema 저장")
     p.add_argument("--train-on-validation", action="store_true",
                    help="6단계: 검증셋도 학습에 넣는다. 이때 검증 점수는 학습한 데이터로 잰 것이라 참고용일 뿐이다")
+    p.add_argument("--exclude-noise-codes", type=Path, default=None)
+    p.add_argument("--ext-noise", nargs="+", default=[], help="cache/noise_x.npy:가중치 ...")
+    p.add_argument("--ext-noise-prob", type=float, default=0.0)
+    p.add_argument("--noise-aug", action="store_true")
+    p.add_argument("--l2sp-weight", type=float, default=0.0)
+    p.add_argument("--grad-accum", type=int, default=1)
+    p.add_argument("--val-data-root", type=Path, default=None, help="기본: --data-root")
+    p.add_argument("--val-split", default="validation")
+    p.add_argument("--monitor-data-root", type=Path, default=REPO / "data")
+    p.add_argument("--monitor-split", default=None, help="예: val_ood (기록만)")
     p.add_argument("--patience", type=int, default=8, help="검증 PESQ 개선 없이 기다릴 epoch")
     p.add_argument("--pesq-workers", type=int, default=12)
     return p.parse_args()
@@ -100,6 +119,59 @@ class Sampler:
                 raise ValueError(f"외부 음성 구간({ext.shape[1]})이 --segment보다 짧습니다.")
             self.ext = torch.from_numpy(np.ascontiguousarray(ext)).pin_memory()  # CPU float16 [M, L]
             self.ext_g = torch.Generator().manual_seed(args.seed + 1)
+        self.noise_g = torch.Generator().manual_seed(args.seed + 2)
+        self.ext_noise = []
+        for item in args.ext_noise:
+            path, w = item.rsplit(":", 1)
+            arr = np.load(path, mmap_mode="r")
+            if arr.shape[1] < args.segment:
+                raise ValueError(f"외부 잡음 구간({arr.shape[1]})이 --segment보다 짧습니다: {path}")
+            self.ext_noise.append(torch.from_numpy(np.ascontiguousarray(arr)).pin_memory())
+        self.ext_w = torch.tensor([float(i.rsplit(":", 1)[1]) for i in args.ext_noise])
+
+    def _lecture_noise(self, B):
+        rand = lambda *s: torch.rand(*s, generator=self.g, device=self.device)
+        n_idx = torch.randint(0, self.n, (B,), generator=self.g, device=self.device)
+        n_start = (rand(B) * (self.length - self.args.segment + 1)).long()
+        return self._crop(self.noise, n_idx, n_start)
+
+    def _ext_noise(self, B):
+        out = []
+        for src in torch.multinomial(self.ext_w, B, replacement=True, generator=self.noise_g).tolist():
+            pool = self.ext_noise[src]
+            row = int(torch.randint(0, len(pool), (1,), generator=self.noise_g))
+            s = int(torch.randint(0, pool.shape[1] - self.args.segment + 1, (1,), generator=self.noise_g))
+            out.append(pool[row, s:s + self.args.segment])
+        return torch.stack(out).to(self.device, non_blocking=True).float()
+
+    def _draw_noise(self, B):
+        noise = self._lecture_noise(B)
+        if self.ext_noise and self.args.ext_noise_prob > 0:
+            use = torch.rand(B, 1, generator=self.g, device=self.device) < self.args.ext_noise_prob
+            if use.any():
+                noise = torch.where(use, self._ext_noise(B), noise)
+        return noise
+
+    def _aug(self, noise):
+        """잡음에만 거는 증강(샘플마다 따로). 길이는 그대로 둔다."""
+        u = lambda lo, hi: lo + (hi - lo) * float(torch.rand(1, generator=self.noise_g))
+        L, out = noise.shape[-1], []
+        for x in noise:
+            r = u(0.9, 1.1)  # 속도(피치 함께 바뀜)
+            x = F.interpolate(x[None, None], size=max(2, round(L / r)), mode="linear", align_corners=False)[0, 0]
+            x = x.repeat(L // len(x) + 1)[:L]
+            spec = torch.fft.rfft(x)
+            f = torch.linspace(0, math.pi, spec.shape[-1], device=x.device)
+            gain_db = sum(u(-3, 3) * torch.cos(k * f + u(0, 2 * math.pi)) for k in (1, 2, 3)).clamp(-9, 9)
+            x = torch.fft.irfft(spec * 10 ** (gain_db / 20), n=L)
+            if u(0, 1) < 0.3:  # 다른 잡음 하나 더
+                y = self._draw_noise(1)[0]
+                x = x + y * (x.pow(2).mean() / y.pow(2).mean().clamp_min(1e-10)).sqrt() * u(0.3, 1.0)
+            if u(0, 1) < 0.5:  # 완만한 이득 포락선
+                pts = torch.tensor([u(0.3, 1.0) for _ in range(6)], device=x.device)
+                x = x * F.interpolate(pts[None, None], size=L, mode="linear", align_corners=True)[0, 0]
+            out.append(x)
+        return torch.stack(out)
 
     def _ext_clean(self, B):
         rows = torch.randint(0, len(self.ext), (B,), generator=self.ext_g)
@@ -126,10 +198,10 @@ class Sampler:
                 clean = torch.where(use_ext[:, None], self._ext_clean(B), clean)
         remix = (rand(B) < a.remix_prob) | use_ext
         if remix.any():
-            n_idx = torch.randint(0, self.n, (B,), generator=self.g, device=dev)
-            n_start = (rand(B) * (self.length - a.segment + 1)).long()
-            noise = self._crop(self.noise, n_idx, n_start)
+            noise = self._draw_noise(B)
             noise = torch.where(rand(B, 1) < 0.5, noise, noise.flip(-1))  # 시간 뒤집기
+            if a.noise_aug:
+                noise = self._aug(noise)
             snr = a.snr_low + (a.snr_high - a.snr_low) * rand(B, 1)
             p_clean = clean.pow(2).mean(-1, keepdim=True)
             p_noise = noise.pow(2).mean(-1, keepdim=True).clamp_min(1e-10)
@@ -174,14 +246,24 @@ def main():
         log_file.flush()
 
     train_set = PairedSpeech(args.data_root, "train", REPO / "cache")
-    val_set = PairedSpeech(args.data_root, "validation", REPO / "cache")
+    val_set = PairedSpeech(args.val_data_root or args.data_root, args.val_split, REPO / "cache")
     val_noisy, val_clean = val_set.waveforms[:, 0], val_set.waveforms[:, 1]
+    monitor = None
+    if args.monitor_split:
+        m = PairedSpeech(args.monitor_data_root, args.monitor_split, REPO / "cache")
+        monitor = (m.waveforms[:, 0], m.waveforms[:, 1])
     g = torch.Generator(device=device).manual_seed(args.seed)
     train_waves = train_set.waveforms
+    if args.exclude_noise_codes:
+        held = set(args.exclude_noise_codes.read_text(encoding="utf-8").split())
+        keep = ~train_set.manifest.noise_code.isin(held).values
+        train_waves = train_waves[torch.from_numpy(keep)]
+        log(f"held-out 잡음 코드 {len(held)}개 제외: 학습 쌍 {int(keep.sum())}/{len(keep)}")
     if args.train_on_validation:
         if train_waves.shape[-1] != val_set.waveforms.shape[-1]:
             raise ValueError("학습·검증 표본 수가 달라 합칠 수 없습니다.")
-        train_waves = torch.cat([train_waves, val_set.waveforms])
+        orig_val = PairedSpeech(args.data_root, "validation", REPO / "cache")
+        train_waves = torch.cat([train_waves, orig_val.waveforms])
     sampler = Sampler(train_waves, device, args, g)
 
     model = MPSENet().load_original_checkpoint(args.init, map_location=device).to(device)
@@ -198,6 +280,9 @@ def main():
         from src.torch_pesq import PesqLoss
         pesq_loss_fn = PesqLoss(1.0, sample_rate=16000).to(device)
 
+    init_params = [prm.detach().clone() for prm in gen.parameters()] if args.l2sp_weight > 0 else None
+    K = args.grad_accum
+
     ema = None
     if args.ema_decay > 0:
         ema = copy.deepcopy(model).eval()
@@ -205,7 +290,7 @@ def main():
             prm.requires_grad_(False)
 
     if args.train_on_validation:
-        log(f"학습 데이터: train {len(train_set)} + validation {len(val_set)} = {len(train_waves)}쌍 "
+        log(f"학습 데이터: train + validation = {len(train_waves)}쌍 "
             "(검증 점수는 학습 데이터로 잰 참고값)")
     log(f"start | init {args.init.name} | args {vars(args)}")
     best = validate(model, val_noisy, val_clean, device, pool)
@@ -216,55 +301,65 @@ def main():
     model.train()
     for epoch in range(1, args.epochs + 1):
         t0 = perf_counter()
-        sums = {"gen": 0.0, "disc": 0.0, "mag": 0.0, "pha": 0.0, "time": 0.0, "sisdr": 0.0, "pesq": 0.0}
+        sums = {"gen": 0.0, "disc": 0.0, "mag": 0.0, "pha": 0.0, "time": 0.0, "sisdr": 0.0, "pesq": 0.0, "l2sp": 0.0}
         for step in range(steps_per_epoch):
-            clean, noisy = sampler.batch()
-            clean_mag, clean_pha = model.mag_pha(clean)
-            clean_com = torch.stack((clean_mag * torch.cos(clean_pha), clean_mag * torch.sin(clean_pha)), -1)
-            noisy_mag, noisy_pha = model.mag_pha(noisy)
-            mag_g, pha_g, com_g = gen(noisy_mag, noisy_pha)
-            audio_g = model.to_wave(mag_g, pha_g, clean.shape[-1])
-            mag_hat, pha_hat = model.mag_pha(audio_g)
-            com_hat = torch.stack((mag_hat * torch.cos(pha_hat), mag_hat * torch.sin(pha_hat)), -1)
-
-            if use_disc:
-                pairs = list(zip(clean.detach().cpu().numpy(), audio_g.detach().cpu().numpy()))
-                scores = np.array(list(pool.map(pesq_pair_or_nan, pairs)))
-                opt_d.zero_grad()
-                one = torch.ones(args.batch_size, device=device)
-                loss_d = F.mse_loss(disc(clean_mag, clean_mag).flatten(), one)
-                if not np.isnan(scores).any():
-                    target = torch.tensor((scores - 1) / 3.5, dtype=torch.float32, device=device)
-                    loss_d = loss_d + F.mse_loss(disc(clean_mag, mag_hat.detach()).flatten(), target)
-                loss_d.backward()
-                opt_d.step()
-                sums["disc"] += loss_d.item()
-
-            loss_mag = F.mse_loss(clean_mag, mag_g)
-            loss_pha = phase_loss(clean_pha, pha_g)
-            loss_com = F.mse_loss(clean_com, com_g) * 2
-            loss_stft = F.mse_loss(com_g, com_hat) * 2
-            loss_time = F.l1_loss(clean, audio_g)
-            loss = loss_mag * 0.9 + loss_pha * 0.3 + loss_com * 0.1 + loss_stft * 0.1 + loss_time * 0.2
-            if args.sisdr_weight > 0:
-                loss_sisdr = neg_si_sdr(clean, audio_g)
-                loss = loss + args.sisdr_weight * loss_sisdr
-                sums["sisdr"] += loss_sisdr.item()
-            if pesq_loss_fn is not None:
-                per = pesq_loss_fn(clean, audio_g).float()
-                finite = torch.isfinite(per)
-                if finite.any():
-                    loss_pesq = per[finite].mean()
-                    loss = loss + args.pesq_loss_weight * loss_pesq
-                    sums["pesq"] += loss_pesq.item()
-            if use_disc:
-                loss_metric = F.mse_loss(disc(clean_mag, mag_hat).flatten(), torch.ones(args.batch_size, device=device))
-                loss = loss + args.metric_weight * loss_metric
-            if not torch.isfinite(loss):
-                log(f"loss 발산: epoch {epoch} step {step} loss {loss.item()} → 중단")
-                raise SystemExit(1)
             opt_g.zero_grad()
-            loss.backward()
+            opt_d.zero_grad()
+            for micro in range(K):
+                clean, noisy = sampler.batch()
+                clean_mag, clean_pha = model.mag_pha(clean)
+                clean_com = torch.stack((clean_mag * torch.cos(clean_pha), clean_mag * torch.sin(clean_pha)), -1)
+                noisy_mag, noisy_pha = model.mag_pha(noisy)
+                mag_g, pha_g, com_g = gen(noisy_mag, noisy_pha)
+                audio_g = model.to_wave(mag_g, pha_g, clean.shape[-1])
+                mag_hat, pha_hat = model.mag_pha(audio_g)
+                com_hat = torch.stack((mag_hat * torch.cos(pha_hat), mag_hat * torch.sin(pha_hat)), -1)
+
+                if use_disc:
+                    pairs = list(zip(clean.detach().cpu().numpy(), audio_g.detach().cpu().numpy()))
+                    scores = np.array(list(pool.map(pesq_pair_or_nan, pairs)))
+                    one = torch.ones(args.batch_size, device=device)
+                    loss_d = F.mse_loss(disc(clean_mag, clean_mag).flatten(), one)
+                    if not np.isnan(scores).any():
+                        target = torch.tensor((scores - 1) / 3.5, dtype=torch.float32, device=device)
+                        loss_d = loss_d + F.mse_loss(disc(clean_mag, mag_hat.detach()).flatten(), target)
+                    (loss_d / K).backward()
+                    if micro == K - 1:  # K=1이면 기존과 같이 판별기를 먼저 갱신한 뒤 생성기 손실을 계산
+                        opt_d.step()
+                    sums["disc"] += loss_d.item() / K
+
+                loss_mag = F.mse_loss(clean_mag, mag_g)
+                loss_pha = phase_loss(clean_pha, pha_g)
+                loss_com = F.mse_loss(clean_com, com_g) * 2
+                loss_stft = F.mse_loss(com_g, com_hat) * 2
+                loss_time = F.l1_loss(clean, audio_g)
+                loss = loss_mag * 0.9 + loss_pha * 0.3 + loss_com * 0.1 + loss_stft * 0.1 + loss_time * 0.2
+                if args.sisdr_weight > 0:
+                    loss_sisdr = neg_si_sdr(clean, audio_g)
+                    loss = loss + args.sisdr_weight * loss_sisdr
+                    sums["sisdr"] += loss_sisdr.item() / K
+                if pesq_loss_fn is not None:
+                    per = pesq_loss_fn(clean, audio_g).float()
+                    finite = torch.isfinite(per)
+                    if finite.any():
+                        loss_pesq = per[finite].mean()
+                        loss = loss + args.pesq_loss_weight * loss_pesq
+                        sums["pesq"] += loss_pesq.item() / K
+                if use_disc:
+                    disc.requires_grad_(False)  # 생성기 손실의 기울기가 판별기에 쌓이지 않게
+                    loss_metric = F.mse_loss(disc(clean_mag, mag_hat).flatten(), torch.ones(args.batch_size, device=device))
+                    disc.requires_grad_(True)
+                    loss = loss + args.metric_weight * loss_metric
+                if init_params is not None:
+                    l2sp = sum((prm - p0).pow(2).sum() for prm, p0 in zip(gen.parameters(), init_params))
+                    loss = loss + args.l2sp_weight * l2sp
+                    sums["l2sp"] += l2sp.item() / K
+                if not torch.isfinite(loss):
+                    log(f"loss 발산: epoch {epoch} step {step} loss {loss.item()} → 중단")
+                    raise SystemExit(1)
+                (loss / K).backward()
+                for k, v in (("gen", loss), ("mag", loss_mag), ("pha", loss_pha), ("time", loss_time)):
+                    sums[k] += v.item() / K
             opt_g.step()
             if ema is not None:
                 with torch.no_grad():
@@ -272,8 +367,6 @@ def main():
                         pe.lerp_(pm, 1 - args.ema_decay)
                     for be, bm in zip(ema.generator.buffers(), gen.buffers()):
                         be.copy_(bm)
-            for k, v in (("gen", loss), ("mag", loss_mag), ("pha", loss_pha), ("time", loss_time)):
-                sums[k] += v.item()
         sched_g.step()
         train_s = perf_counter() - t0
         val_raw = validate(model, val_noisy, val_clean, device, pool)
@@ -286,6 +379,11 @@ def main():
                 torch.save({"generator": ema.generator.state_dict()}, run_dir / f"g_ep{epoch:02d}_ema")
         use_ema = ema is not None and val_ema > val_raw
         val = val_ema if use_ema else val_raw
+        mon = float("nan")
+        if monitor is not None:  # 기록만 한다(선택에 쓰지 않음)
+            mon = validate(ema if use_ema else model, *monitor, device, pool)
+            if ema is not None:
+                ema.eval()
         if val > best:
             best, best_epoch, stale = val, epoch, 0
             src = ema.generator if use_ema else gen
@@ -293,11 +391,11 @@ def main():
         else:
             stale += 1
         avg = {k: v / steps_per_epoch for k, v in sums.items()}
-        history.append({"epoch": epoch, "val_pesq_wb": val, "val_raw": val_raw, "val_ema": val_ema, **{f"train_{k}": v for k, v in avg.items()},
+        history.append({"epoch": epoch, "val_pesq_wb": val, "val_raw": val_raw, "val_ema": val_ema, "monitor": mon, **{f"train_{k}": v for k, v in avg.items()},
                         "lr": opt_g.param_groups[0]["lr"], "elapsed": perf_counter() - started})
         pd.DataFrame(history).to_csv(run_dir / "history.csv", index=False)
         log(f"epoch {epoch:3d} | gen {avg['gen']:.4f} mag {avg['mag']:.4f} pha {avg['pha']:.3f} disc {avg['disc']:.4f} sisdr {avg['sisdr']:.2f} pesqL {avg['pesq']:.3f} | "
-            f"val PESQ raw {val_raw:.4f} ema {val_ema:.4f} | best {best:.4f} (ep {best_epoch}) | train {train_s:.0f}s total {perf_counter() - started:.0f}s")
+            f"val PESQ raw {val_raw:.4f} ema {val_ema:.4f} | monitor {mon:.4f} | l2sp {avg['l2sp']:.3g} | best {best:.4f} (ep {best_epoch}) | train {train_s:.0f}s total {perf_counter() - started:.0f}s")
         if stale >= args.patience:
             log("조기 종료")
             break

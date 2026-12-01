@@ -27,9 +27,13 @@ def main():
     p.add_argument("--segment", type=int, default=32000)
     p.add_argument("--silence-db", type=float, default=30.0)
     p.add_argument("--max-hours", type=float, default=None)
+    p.add_argument("--speakers", type=Path, default=None, help="이 목록의 화자 폴더(파일의 상위 폴더 이름)만 쓴다")
     args = p.parse_args()
 
     files = sorted([*args.src.rglob("*.flac"), *args.src.rglob("*.wav")])
+    if args.speakers:
+        keep = set(args.speakers.read_text(encoding="utf-8").split())
+        files = [f for f in files if f.parent.name in keep]
     if not files:
         raise SystemExit(f"오디오 파일이 없습니다: {args.src}")
     seg, chunks, kept_files, dropped = args.segment, [], 0, 0
@@ -59,7 +63,7 @@ def main():
     out = REPO / "cache" / f"{args.name}_{seg}.npy"
     out.parent.mkdir(exist_ok=True)
     np.save(out, data)
-    meta = {"source": str(args.src), "files_scanned": i + 1, "files_used": kept_files, "chunks": len(data),
+    meta = {"source": str(args.src), "speakers": str(args.speakers), "files_scanned": i + 1, "files_used": kept_files, "chunks": len(data),
             "dropped_silent": dropped, "hours": len(data) * seg / SAMPLE_RATE / 3600, "segment": seg}
     out.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     print(meta)

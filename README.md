@@ -8,23 +8,52 @@
 | 항목 | 값 |
 | :--- | :--- |
 | 팀명 | 저희가왜마지막이조 |
-| 제출 회차 | 1차 |
-| 제출 버전 | git 태그 `submission-1` (`git checkout submission-1`) |
+| 제출 회차 | 2차 (1차: 태그 `submission-1`, 히든 테스트 3.0643) |
+| 제출 버전 | git 태그 `submission-2` (`git checkout submission-2`) |
 | 실행 | `pip install -r requirements.txt` 후 `python infer.py` (자세한 내용은 1·2절) |
 
-## 현재 제출 모델
+## 현재 제출 모델 (2차)
+
+1차 결과(히든 3.0643)가 검증 점수(3.51)보다 크게 낮았습니다. 검증셋 잡음의 87%가 학습셋과 겹쳐, 검증 점수가 처음 듣는 잡음에 대한 성능을 재지 못했기 때문입니다.
+2차는 **처음 듣는 잡음에 대한 일반화**를 목표로 다시 학습했습니다.
 
 | 항목 | 값 |
 | :--- | :--- |
 | 모델 | **MP-SENet** (Lu et al., 2023, MIT License): 크기·위상을 함께 복원하는 STFT 기반 모델, 2,263,372 파라미터 |
-| 학습 데이터 | **학습셋 1,296쌍 + 검증셋 164쌍**(6단계, 조교 허용) + Zeroth Korean clean 음성 |
-| 가중치 평균 | 마지막 학습의 8~18 epoch EMA 가중치 11개를 같은 비율로 평균(`average_checkpoints.py`) |
+| 시작 가중치 | 1차의 `ft_ext_pesqloss` (아래 단계별 표의 PESQ 손실 단계) |
+| 학습 데이터 | 학습셋 1,296쌍 + 검증셋 164쌍(조교 허용) + Zeroth Korean clean 음성 80명 + **외부 잡음**: Zeroth 화자 25명으로 합성한 babble, ESC-50 fold 1~4, DEMAND 13개 환경 (`experiments/DATA_SOURCES.md`). val-OOD용 예약 잡음은 학습하지 않음 |
+| 학습 기법 | 잡음 증강(속도·EQ·두 번째 잡음·음량 변화), 시작 가중치 쪽으로 당기는 L2-SP 1e-3, PESQ 손실 0.1, EMA 0.999 |
+| 가중치 | 미리 정한 6 epoch의 마지막 EMA 가중치(조기 종료 없음). `weights/mpsenet_gen_all.pt` (Git LFS), 설정 `weights/mpsenet_gen_all.json` |
 | 테스트 시 증강(TTA) | 입력을 0·25·50·75 표본 늦춘 것 × 부호 반전 여부, 8회 복원해 시간축을 되돌려 평균 |
-| 후처리 | PCS(Perceptual Contrast Stretching), 강도 alpha 0.3 (`src/pcs.py`) |
-| 가중치 | `weights/mpsenet_trval.pt` (Git LFS), 설정 `weights/mpsenet_trval.json` |
-| **검증 PESQ-WB** | **3.5098**: 검증셋을 학습에 넣기 전, 같은 방법(`weights/mpsenet_final`)으로 잰 점수(검증 164개 평균, `pesq==0.0.4` wb). 잡음 입력 1.3947.<br>제출 모델은 검증셋도 학습했으므로 검증 점수(3.5640)는 참고값입니다 |
-| 선택 기준 | 방법·epoch 수·평균 구간·PCS 강도는 모두 검증셋을 학습에 쓰기 전에 검증 평균 PESQ-WB로 정했고, 6단계에서는 그대로 고정해 다시 학습 |
-| CPU 추론 | 검증 164개 약 2,120초(약 35분, 파일당 약 13초, TTA 8회), GPU와 같은 점수. TTA를 끄면 약 8배 빠름 |
+| 후처리 | PCS(Perceptual Contrast Stretching), 강도 alpha 0.4 (`src/pcs.py`, val-OOD로 다시 고름) |
+| **val-OOD PESQ-WB** | **3.0425** (1차 모델 2.8542). 학습에 전혀 쓰지 않은 잡음(합성 babble·ESC-50 fold 5·DEMAND 4개 환경) × 검증 clean 328쌍, TTA+PCS 포함. 검증 음성을 학습했으므로 낙관적인 값이고, 검증셋을 빼고 같은 레시피로 학습한 모델은 3.0267 |
+| 기존 검증 PESQ-WB | 검증셋을 학습해 의미 없음. 검증셋을 학습하지 않은 `mpsenet_gen`은 3.4967 (TTA+PCS) |
+| 선택 기준 | 레시피는 학습에서 뺀 잡음 코드 15개로 만든 val-unseen으로 정하고(`mpsenet_gen`), 마지막에 그 코드와 검증셋까지 넣어 같은 레시피로 다시 학습했습니다. 기록은 `experiments/RESULTS.md` 5~8단계 |
+| CPU 추론 | 파일당 약 11.7초(12스레드, TTA 8회). TTA를 끄면 1.45초, val-OOD 3.0055 |
+
+### 2차 실험 요약 (val-OOD, 1회 복원)
+
+| 모델 | val-OOD |
+| :--- | :--- |
+| MP-SENet 공개 DNS 가중치 | 2.7116 |
+| 1차 제출 `mpsenet_trval` | 2.7988 |
+| 1차 모델과 공개 가중치 보간(WiSE-FT, 0.3:0.7) | 2.9046 |
+| 공개 가중치에서 외부 잡음으로 다시 학습(`gen_base`) | 2.9216 |
+| 같은 레시피, 외부 잡음 없이 | 2.8181 |
+| 같은 레시피, PESQ 손실 없이 | 2.8017 |
+| 1차 `ft_ext_pesqloss`에서 외부 잡음으로 이어 학습 (`mpsenet_gen`) | 2.9613 (TTA+PCS 3.0272) |
+| 같은 레시피, held-out 잡음 코드 포함 (`final_heldin`) | 2.9634 (TTA+PCS 3.0267) |
+| 모델 수프(같은 레시피 seed·LR 다른 재료 5개, 탐욕적) | 2.9635 (TTA+PCS 3.0280), 이득 없어 미채택 |
+| **같은 레시피, held-out 코드 + 검증셋 포함 (`mpsenet_gen_all`, 제출)** | **2.9822** (TTA+PCS 3.0425, 검증 음성을 학습해 낙관적) |
+
+## 1차 제출 모델 (`mpsenet_trval`, 태그 `submission-1`)
+
+| 항목 | 값 |
+| :--- | :--- |
+| 학습 데이터 | 학습셋 1,296쌍 + 검증셋 164쌍(조교 허용) + Zeroth Korean clean 음성 |
+| 가중치 평균 | 마지막 학습의 8~18 epoch EMA 가중치 11개를 같은 비율로 평균(`average_checkpoints.py`) |
+| 가중치 | `weights/mpsenet_trval.pt`, 설정 `weights/mpsenet_trval.json` (TTA 8회 + PCS 0.3) |
+| 검증 PESQ-WB | 3.5098 (검증셋을 학습하기 전 같은 방법 `mpsenet_final`로 잰 점수), 히든 테스트 3.0643 |
 
 ### 단계별 검증 점수
 
@@ -39,7 +68,7 @@
 | + PCS 후처리 (alpha 0.3) | 3.4824 |
 | + 테스트 시 증강(TTA 8회) | 3.5072 |
 | **+ EMA로 이어 학습, 8~18 epoch EMA 가중치 평균** (`mpsenet_final`) | **3.5098** |
-| 6단계: 같은 방법을 학습셋 + 검증셋으로 다시 학습 (`mpsenet_trval`, **제출**) | 3.5640 (검증셋을 학습했으므로 참고값) |
+| 6단계: 같은 방법을 학습셋 + 검증셋으로 다시 학습 (`mpsenet_trval`, 1차 제출) | 3.5640 (검증셋을 학습했으므로 참고값) |
 
 6단계 점검: 두 모델이 모두 학습한 학습셋 400개(1회 복원 + PCS)에서 `mpsenet_final` 3.6405, `mpsenet_trval` 3.6397, 출력 크기도 같아 검증셋 추가로 나빠진 곳은 없습니다. 테스트셋에서 나아졌는지는 잴 수 없습니다(학습 데이터 약 13% 증가).
 
@@ -82,7 +111,7 @@ pip install -r requirements-train.txt   # + pandas 3.1.1, pesq 0.0.4
 
 | 장치 | 파일당 | 483개 |
 | :--- | :--- | :--- |
-| CPU (24코어, 측정) | 약 13초 | 약 1시간 45분 |
+| CPU (12스레드, 측정) | 약 11.7초 | 약 1시간 34분 |
 | GPU (RTX 4090, 측정) | 약 0.26초 | 약 2분 |
 
 TTA(8회 복원)를 켜 두었기 때문에 CPU에서 오래 걸립니다. 진행 상황은 50개마다 출력됩니다.
@@ -93,13 +122,13 @@ TTA(8회 복원)를 켜 두었기 때문에 CPU에서 오래 걸립니다. 진�
 python infer.py
 ```
 
-- 기본 경로: 입력 `./input/`, 출력 `./output/`, 설정 `./weights/mpsenet_trval.json`
+- 기본 경로: 입력 `./input/`, 출력 `./output/`, 설정 `./weights/mpsenet_gen_all.json`
 - 다른 경로: `python infer.py --input <입력 폴더> --output <출력 폴더> --device cpu`
 - noisy 입력과 저장된 가중치만 사용하며, 추가 다운로드가 없습니다. 파일마다 하나씩(batch 1) 처리합니다.
-- 설정 JSON의 `"tta"`를 지우면 1회 복원으로 8배 빨라집니다(검증 3.4872). `"weights"`를 목록으로 쓰면 여러 가중치의 출력을 평균합니다.
+- 설정 JSON의 `"tta"`를 지우면 1회 복원으로 8배 빨라집니다. `"weights"`를 목록으로 쓰면 여러 가중치의 출력을 평균합니다.
 - 처리 후 **파일명 일치, 누락/추가 WAV, 16 kHz 모노, 표본 수, NaN/Inf**를 자동 검사합니다. 하나라도 어긋나면 오류 목록을 출력하고 종료 코드 1로 끝납니다.
 - `output/`에 입력에 없는 이전 WAV가 남아 있으면 실행을 멈춥니다. 지운 뒤 다시 실행하세요.
-- 검증셋을 학습하지 않은 모델(검증 3.5098)로 돌리려면 `--config weights/mpsenet_final.json`.
+- 1차 제출 모델은 `--config weights/mpsenet_trval.json`, 검증셋을 학습하지 않은 1차 방법은 `--config weights/mpsenet_final.json`.
 - 예제 기준선으로 돌리려면 `--config weights/mask_cnn_baseline.json`.
 
 ## 3. 검증셋 자체 검증
@@ -109,7 +138,7 @@ python selftest_validation.py --data-root <배포 데이터 폴더> --config wei
 python evaluate.py --model mpsenet --ckpt weights/mpsenet_final.pt --by-noise   # PCS·TTA 없이 모델만
 ```
 
-기본 설정(`mpsenet_trval`)은 검증셋을 학습했으므로 점수는 참고값이고, 형식 검사용으로만 의미가 있습니다.
+기본 설정(`mpsenet_gen_all`)은 검증셋을 학습했으므로 이 점수는 형식 검사용 참고값이고, 처음 듣는 잡음 성능은 val-OOD(`scripts/score_submission.py`)로 봅니다.
 
 `selftest_validation.py`는 검증 noisy 164개를 임시 `input/`에 복사하고 `infer.py`를 실행한 뒤, 저장된 `output/` WAV를 clean과 비교해 평균 PESQ-WB·SNR과 잡음 종류별 점수를 출력합니다.
 
@@ -146,6 +175,19 @@ python finetune_mpsenet.py --run-name final_trval --init runs/ft_ext_pesqloss/g_
     --remix-prob 0.5 --metric-weight 0.05 --pesq-loss-weight 0.1 --ema-decay 0.999 --save-every-epoch \
     --train-on-validation --patience 100
 python average_checkpoints.py --out weights/mpsenet_trval.pt runs/final_trval/g_ep{08..18}_ema
+```
+
+2차(잡음 일반화) 재현:
+
+```bash
+python scripts/make_splits.py                 # held-out 잡음 코드 15개, data/val_unseen
+python scripts/make_val_ood.py                # data/val_ood (예약 잡음, 학습 금지)
+python scripts/build_ext_noise.py babble esc50 demand
+python build_ext_speech.py --src external/zeroth --name zeroth80 --speakers splits/zeroth_clean_speakers.txt
+bash scripts/run_gen.sh gen_initft            # 6 epoch에서 조기 종료
+python scripts/interpolate_weights.py --ft runs/gen_initft/g_ep06_ema --alpha 1.0 --out weights/mpsenet_gen.pt
+bash scripts/run_gen.sh final_all              # 최종: held-out 코드 + 검증셋 포함, 6 epoch 고정
+cp runs/final_all/g_ep06_ema weights/mpsenet_gen_all.pt
 ```
 
 결과는 `runs/<실험 이름>/`에 저장됩니다(`g_best`, `history.csv`, `summary.json`, `train.log`). 제출할 가중치는 `weights/`로 복사하고 같은 이름의 `.json` 설정을 함께 둡니다.

@@ -1,0 +1,42 @@
+{
+  "model": "mpsenet",
+  "model_kwargs": {},
+  "weights": "mpsenet_gen.pt",
+  "pcs_alpha": 0.4,
+  "sample_rate": 16000,
+  "validation_pesq_wb": null,
+  "validation_pesq_wb_without_pcs": null,
+  "lineage": [
+    "MP-SENet (Lu et al. 2023, MIT) public DNS checkpoint g_best_dns: zero-shot 3.1757",
+    "runs/ft_dns_remix_disc: fine-tuned on our train set, dynamic remix 0.5, metric discriminator 0.05: 3.2936",
+    "runs/ft_ext_zeroth: + Zeroth Korean (OpenSLR 40, CC BY 4.0) clean speech mixed with our train noise, ext 0.5: 3.3356 (epoch 26)",
+    "runs/ft_ext_pesqloss: + differentiable PESQ loss 0.1 (torch-pesq, MIT), lr 4e-5, decay 0.985: 3.4529 (epoch 19)",
+    "runs/gen_initft (2nd submission): from ft_ext_pesqloss, held-out noise codes (splits/heldout_codes.txt) excluded, Zeroth 80 speakers clean 50%, external noise 75% (synthetic Zeroth babble 0.4 / ESC-50 folds 1-4 0.25 / DEMAND 13 envs 0.35), noise augmentation (speed, EQ, 2nd noise, gain envelope), L2-SP 1e-3 to the start weights, PESQ loss 0.1, metric 0.05, EMA 0.999, batch 1 x grad-accum 4, lr 3e-5",
+    "weights = EMA weights of the last epoch (6, early stopped); epoch fixed in advance, not chosen on val-OOD",
+    "PCS alpha 0.4 + TTA (shifts 0/25/50/75 x polarity flip, 8 passes), re-chosen on val-OOD (scripts/tune_postproc.py)"
+  ],
+  "training": {
+    "loss": "MP-SENet losses + metric 0.05 + PESQ loss 0.1 + L2-SP 1e-3",
+    "optimizer": "AdamW lr 3e-5 betas (0.8, 0.99), ExponentialLR 0.985/epoch, EMA decay 0.999",
+    "batch_size": 1,
+    "segment_samples": 32000,
+    "snr_range_db": [
+      -5,
+      20
+    ],
+    "steps_per_epoch": 1500,
+    "device": "NVIDIA GeForce RTX 4090",
+    "torch": "2.15.0+cu132",
+    "grad_accum": 4
+  },
+  "tta": {
+    "shifts": [
+      0,
+      25,
+      50,
+      75
+    ],
+    "flip": true
+  },
+  "validation_pesq_wb_note": "val-OOD (reserved unseen noise, 328 pairs) TTA8+PCS0.4: 3.0272 (PCS0.3 3.0230; 1st submission mpsenet_trval 2.8542, hidden 3.0643); single pass 2.9613. Original validation TTA8+PCS0.4 3.4967, single pass 3.4364 (validation not trained). See experiments/RESULTS.md steps 5-6"
+}
