@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 PY=/c/Users/user/miniconda3/envs/denoise/python.exe
 export PYTHONIOENCODING=utf-8
 for name in "$@"; do
-  INIT=external/MP-SENet/best_ckpt/g_best_dns; EXTP=0.75; PESQ=0.1; L2=1e-3; AUG=--noise-aug; SEED=1234; LR=3e-5; EP=12; PAT=6; EXCL="--exclude-noise-codes splits/heldout_codes.txt"; TRV=
+  INIT=external/MP-SENet/best_ckpt/g_best_dns; EXTP=0.75; PESQ=0.1; L2=1e-3; AUG=--noise-aug; SEED=1234; LR=3e-5; EP=12; PAT=6; EXCL="--exclude-noise-codes splits/heldout_codes.txt"; TRV=; COL=0; BAL=0
   case $name in
     gen_base) ;;
     gen_noext) EXTP=0 ;;
@@ -25,6 +25,13 @@ for name in "$@"; do
     # (val-OOD의 clean 음성이 검증셋이라 final_all의 val-OOD는 낙관적, final_heldin은 공정)
     final_heldin) INIT=runs/ft_ext_pesqloss/g_best; EP=6; PAT=100; EXCL= ;;
     final_all) INIT=runs/ft_ext_pesqloss/g_best; EP=6; PAT=100; EXCL=; TRV=--train-on-validation ;;
+    # 3회차 3단계: mpsenet_gen(= gen_initft ep06 EMA)에서 6 epoch 더. s3_ctrl은 같은 조건의 이어 학습만(대조군),
+    # s3_cb는 합성 유색 잡음 15% + 잡음 범주 균형(빈도^-0.5)
+    s3_ctrl) INIT=weights/mpsenet_gen.pt; EP=6; PAT=100; SEED=11 ;;
+    s3_cb_s1) INIT=weights/mpsenet_gen.pt; EP=6; PAT=100; SEED=11; COL=0.15; BAL=0.5 ;;
+    s3_cb_s2) INIT=weights/mpsenet_gen.pt; EP=6; PAT=100; SEED=12; COL=0.15; BAL=0.5 ;;
+    # 3회차 최종: 2차 제출 mpsenet_gen_all(전체 데이터)에서 s3_cb 레시피로 5 epoch(3단계 평가가 ep05), 학습셋 전체 + 검증셋
+    s3_final) INIT=weights/mpsenet_gen_all.pt; EP=5; PAT=100; SEED=11; COL=0.15; BAL=0.5; EXCL=; TRV=--train-on-validation ;;
     *) echo "unknown $name"; exit 1 ;;
   esac
   $PY -u finetune_mpsenet.py --run-name $name --init $INIT \
@@ -32,7 +39,7 @@ for name in "$@"; do
     $EXCL $TRV --remix-prob 1.0 \
     --ext-speech cache/zeroth80_32000.npy --ext-prob 0.5 \
     --ext-noise cache/noise_babble_32000.npy:0.4 cache/noise_esc50_32000.npy:0.25 cache/noise_demand_32000.npy:0.35 \
-    --ext-noise-prob $EXTP $AUG --l2sp-weight $L2 --metric-weight 0.05 --pesq-loss-weight $PESQ \
+    --ext-noise-prob $EXTP $AUG --colored-noise-prob $COL --noise-balance-power $BAL --l2sp-weight $L2 --metric-weight 0.05 --pesq-loss-weight $PESQ \
     --ema-decay 0.999 --save-every-epoch --val-data-root data --val-split val_unseen --monitor-split val_ood \
     --patience $PAT > runs/$name.out 2>&1 || echo "$name failed" >> runs/gen_failures.txt
 done

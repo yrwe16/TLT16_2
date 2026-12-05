@@ -18,6 +18,9 @@
   --grad-accum K: K개 micro-batch의 기울기를 모아 한 번 갱신한다. --batch-size 1과 함께 쓰면
     legacy 어텐션(batch_first=False)에서 생기는 학습/추론 불일치(batch 4가 한 시퀀스로 이어짐)가 없어진다.
   --val-data-root/--val-split: 조기 종료·g_best 선택용 검증셋. --monitor-split: 기록만 하는 검증셋(선택에 안 씀).
+- 3회차 3단계 옵션(기본 0이면 꺼짐, 기존 난수 흐름 그대로).
+  --colored-noise-prob P: 리믹싱 잡음을 P 확률로 합성 유색 잡음(분홍·갈색·청색·무작위 대역 통과 백색, 50%는 느린 진폭 변조)으로 바꾼다.
+  --noise-balance-power a: 학습셋 잡음을 고를 때 쌍마다 (noise_category 빈도)^-a 가중치로 뽑는다(1이면 범주 균등).
 매 epoch 끝에 검증셋 전체(batch 1)의 PESQ-WB를 계산해 최고 가중치를 runs/<name>/g_best 에 저장.
 
 예) python finetune_mpsenet.py --run-name ft_dns_remix --remix-prob 0.5
@@ -27,6 +30,7 @@ import copy
 import json
 import math
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from time import perf_counter
 
@@ -73,6 +77,8 @@ def parse_args():
     p.add_argument("--ext-noise", nargs="+", default=[], help="cache/noise_x.npy:가중치 ...")
     p.add_argument("--ext-noise-prob", type=float, default=0.0)
     p.add_argument("--noise-aug", action="store_true")
+    p.add_argument("--colored-noise-prob", type=float, default=0.0)
+    p.add_argument("--noise-balance-power", type=float, default=0.0)
     p.add_argument("--l2sp-weight", type=float, default=0.0)
     p.add_argument("--grad-accum", type=int, default=1)
     p.add_argument("--val-data-root", type=Path, default=None, help="기본: --data-root")
@@ -106,7 +112,8 @@ def phase_loss(pha_r, pha_g):
 class Sampler:
     """GPU에 올린 학습 파형에서 2초 구간 배치를 만든다(원래 쌍 또는 동적 리믹싱)."""
 
-    def __init__(self, waveforms, device, args, generator):
+    def __init__(self, waveforms, device, args, generator, noise_weights=None):
+        self.noise_w = None if noise_weights is None else noise_weights.to(device)
         self.noisy = waveforms[:, 0].to(device)
         self.clean = waveforms[:, 1].to(device)
         self.noise = self.noisy - self.clean
@@ -131,7 +138,10 @@ class Sampler:
 
     def _lecture_noise(self, B):
         rand = lambda *s: torch.rand(*s, generator=self.g, device=self.device)
-        n_idx = torch.randint(0, self.n, (B,), generator=self.g, device=self.device)
+        if self.noise_w is None:
+            n_idx = torch.randint(0, self.n, (B,), generator=self.g, device=self.device)
+        else:
+            n_idx = torch.multinomial(self.noise_w, B, replacement=True, generator=self.g)
         n_start = (rand(B) * (self.length - self.args.segment + 1)).long()
         return self._crop(self.noise, n_idx, n_start)
 
@@ -150,7 +160,32 @@ class Sampler:
             use = torch.rand(B, 1, generator=self.g, device=self.device) < self.args.ext_noise_prob
             if use.any():
                 noise = torch.where(use, self._ext_noise(B), noise)
+        if self.args.colored_noise_prob > 0:
+            use = torch.rand(B, 1, generator=self.g, device=self.device) < self.args.colored_noise_prob
+            if use.any():
+                noise = torch.where(use, self._colored(B), noise)
         return noise
+
+    def _colored(self, B):
+        """합성 유색 잡음 [B, segment], 표준편차 1. 학습 잡음 원천에 없는 정상 광대역 잡음을 보강한다."""
+        L = self.args.segment
+        u = lambda lo, hi: lo + (hi - lo) * float(torch.rand(1, generator=self.noise_g))
+        f = torch.fft.rfftfreq(L, 1 / 16000)
+        out = []
+        for _ in range(B):
+            spec = torch.fft.rfft(torch.randn(L, generator=self.noise_g))
+            kind = int(torch.randint(0, 4, (1,), generator=self.noise_g))
+            if kind < 3:  # 전력 ∝ f^beta: 분홍 -1, 갈색 -2, 청색 +1
+                spec = spec * f.clamp_min(20.0).pow((-1.0, -2.0, 1.0)[kind] / 2)
+            else:  # 무작위 대역 통과 백색 (하한 50 Hz~4 kHz, 폭 2~30배)
+                lo = 10 ** u(math.log10(50), math.log10(4000))
+                spec = spec * ((f >= lo) & (f <= min(8000.0, lo * 10 ** u(0.3, 1.5))))
+            x = torch.fft.irfft(spec, n=L)
+            if u(0, 1) < 0.5:  # 느린 진폭 변조 0.1~2 Hz
+                t = torch.arange(L) / 16000
+                x = x * (1 + u(0.1, 0.5) * torch.sin(2 * math.pi * u(0.1, 2.0) * t + u(0, 2 * math.pi)))
+            out.append(x / x.std().clamp_min(1e-8))
+        return torch.stack(out).to(self.device)
 
     def _aug(self, noise):
         """잡음에만 거는 증강(샘플마다 따로). 길이는 그대로 둔다."""
@@ -217,6 +252,27 @@ class Sampler:
         return clean * norm, noisy * norm
 
 
+class RobustPool:
+    """PESQ 작업 프로세스가 외부 요인으로 죽어도(BrokenProcessPool, 12/5 세 학습이 같은 초에 중단) 새 풀로 다시 시도한다."""
+
+    def __init__(self, workers):
+        self.workers, self.pool = workers, ProcessPoolExecutor(workers)
+
+    def map(self, fn, items, **kw):
+        items = list(items)
+        for attempt in range(1, 4):
+            try:
+                return list(self.pool.map(fn, items, **kw))
+            except BrokenProcessPool:
+                print(f"PESQ 풀이 깨져 새로 만든다 ({attempt}/3)", flush=True)
+                self.pool.shutdown(wait=False, cancel_futures=True)
+                self.pool = ProcessPoolExecutor(self.workers)
+        raise RuntimeError("PESQ 풀이 3번 연속 깨졌습니다")
+
+    def shutdown(self):
+        self.pool.shutdown()
+
+
 @torch.inference_mode()
 def validate(model, noisy, clean, device, pool):
     model.eval()
@@ -254,17 +310,27 @@ def main():
         monitor = (m.waveforms[:, 0], m.waveforms[:, 1])
     g = torch.Generator(device=device).manual_seed(args.seed)
     train_waves = train_set.waveforms
+    categories = train_set.manifest.noise_category
     if args.exclude_noise_codes:
         held = set(args.exclude_noise_codes.read_text(encoding="utf-8").split())
         keep = ~train_set.manifest.noise_code.isin(held).values
         train_waves = train_waves[torch.from_numpy(keep)]
+        categories = categories[keep]
         log(f"held-out 잡음 코드 {len(held)}개 제외: 학습 쌍 {int(keep.sum())}/{len(keep)}")
     if args.train_on_validation:
         if train_waves.shape[-1] != val_set.waveforms.shape[-1]:
             raise ValueError("학습·검증 표본 수가 달라 합칠 수 없습니다.")
         orig_val = PairedSpeech(args.data_root, "validation", REPO / "cache")
         train_waves = torch.cat([train_waves, orig_val.waveforms])
-    sampler = Sampler(train_waves, device, args, g)
+        categories = pd.concat([categories, orig_val.manifest.noise_category])
+    noise_w = None
+    if args.noise_balance_power > 0:
+        counts = categories.map(categories.value_counts()).to_numpy(dtype=np.float64)
+        noise_w = torch.from_numpy(counts ** -args.noise_balance_power).float()
+        assert len(noise_w) == len(train_waves)
+        share = pd.Series(noise_w.numpy(), index=categories.values).groupby(level=0).sum() / float(noise_w.sum())
+        log(f"범주 균형 a={args.noise_balance_power}: 범주별 비중 {share.min():.3f}~{share.max():.3f} ({len(share)}개)")
+    sampler = Sampler(train_waves, device, args, g, noise_w)
 
     model = MPSENet().load_original_checkpoint(args.init, map_location=device).to(device)
     gen = model.generator
@@ -273,7 +339,7 @@ def main():
     opt_d = torch.optim.AdamW(disc.parameters(), args.lr * 10, betas=(0.8, 0.99))
     sched_g = torch.optim.lr_scheduler.ExponentialLR(opt_g, args.lr_decay)
     steps_per_epoch = args.steps_per_epoch or len(train_set) // args.batch_size
-    pool = ProcessPoolExecutor(args.pesq_workers)
+    pool = RobustPool(args.pesq_workers)
     use_disc = args.metric_weight > 0
     pesq_loss_fn = None
     if args.pesq_loss_weight > 0:

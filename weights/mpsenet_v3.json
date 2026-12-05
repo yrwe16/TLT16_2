@@ -1,0 +1,44 @@
+{
+  "model": "mpsenet",
+  "model_kwargs": {},
+  "weights": "mpsenet_v3.pt",
+  "pcs_alpha": 0.4,
+  "sample_rate": 16000,
+  "validation_pesq_wb": null,
+  "validation_pesq_wb_without_pcs": null,
+  "lineage": [
+    "MP-SENet (Lu et al. 2023, MIT) public DNS checkpoint g_best_dns: zero-shot 3.1757",
+    "runs/ft_dns_remix_disc: fine-tuned on our train set, dynamic remix 0.5, metric discriminator 0.05: 3.2936",
+    "runs/ft_ext_zeroth: + Zeroth Korean (OpenSLR 40, CC BY 4.0) clean speech mixed with our train noise, ext 0.5: 3.3356 (epoch 26)",
+    "runs/ft_ext_pesqloss: + differentiable PESQ loss 0.1 (torch-pesq, MIT), lr 4e-5, decay 0.985: 3.4529 (epoch 19)",
+    "runs/final_all (2nd submission): gen_initft recipe fixed in advance (from ft_ext_pesqloss, 6 epochs, last-epoch EMA, no early stopping), now on ALL train noise codes + original validation set (1460 pairs, TA-allowed), Zeroth 80 speakers clean 50%, external noise 75% (synthetic Zeroth babble 0.4 / ESC-50 folds 1-4 0.25 / DEMAND 13 envs 0.35), noise augmentation, L2-SP 1e-3, PESQ loss 0.1, metric 0.05, EMA 0.999, batch 1 x grad-accum 4, lr 3e-5",
+    "runs/s3_final (3rd submission): from mpsenet_gen_all, 5 more epochs (last-epoch EMA, fixed in advance from 3rd-round step 3), ALL train noise codes + original validation set, same recipe + synthetic colored noise 15% (pink/brown/blue/band-passed white, 50% slow AM, --colored-noise-prob 0.15) + train-noise category balancing (weight = category count^-0.5, --noise-balance-power 0.5), seed 11",
+    "step-3 fair check (validation not trained, from mpsenet_gen, ep05, 2 seeds averaged): val-OOD TTA8+PCS 3.0413 vs mpsenet_gen 3.0272 (+0.014, CI [+0.008, +0.022]); stationary broadband check set 3.3478 vs 3.2626 (+0.085); vs continued-training control: val-OOD -0.002 (n.s.), broadband +0.054",
+    "val-OOD reserved noise (ESC-50 fold 5, DEMAND 4 envs, babble from held-out speakers) never trained",
+    "PCS alpha 0.4 + TTA (shifts 0/25/50/75 x polarity flip, 8 passes), chosen on val-OOD with gen_initft (scripts/tune_postproc.py)"
+  ],
+  "training": {
+    "loss": "MP-SENet losses + metric 0.05 + PESQ loss 0.1 + L2-SP 1e-3",
+    "optimizer": "AdamW lr 3e-5 betas (0.8, 0.99), ExponentialLR 0.985/epoch, EMA decay 0.999",
+    "batch_size": 1,
+    "segment_samples": 32000,
+    "snr_range_db": [
+      -5,
+      20
+    ],
+    "steps_per_epoch": 1500,
+    "device": "NVIDIA GeForce RTX 4090",
+    "torch": "2.15.0+cu132",
+    "grad_accum": 4
+  },
+  "tta": {
+    "shifts": [
+      0,
+      25,
+      50,
+      75
+    ],
+    "flip": true
+  },
+  "validation_pesq_wb_note": "val-OOD TTA8+PCS0.4: 3.0706 vs mpsenet_gen_all 3.0425 (+0.0281, CI [+0.0203, +0.0375]); both optimistic because val-OOD clean speech is the original validation speech, trained here. Fair estimate from 3rd-round step 3 (validation not trained): +0.014 on val-OOD, +0.085 on a synthetic stationary broadband check set. CPU selftest 2026-12-05: format OK on 164 files, 11.4 s/file, validation PESQ-WB 3.5247 (trained, reference only). See experiments/RESULTS.md 3rd-round steps 3 and 5"
+}

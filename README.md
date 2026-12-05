@@ -8,11 +8,28 @@
 | 항목 | 값 |
 | :--- | :--- |
 | 팀명 | 저희가왜마지막이조 |
-| 제출 회차 | 2차 (1차: 태그 `submission-1`, 히든 테스트 3.0643) |
-| 제출 버전 | git 태그 `submission-2` (`git checkout submission-2`) |
+| 제출 회차 | 3차 (1차: 태그 `submission-1`, 히든 테스트 3.0643 / 2차: 태그 `submission-2`) |
+| 제출 버전 | git 태그 `submission-3` (`git checkout submission-3`) |
 | 실행 | `pip install -r requirements.txt` 후 `python infer.py` (자세한 내용은 1·2절) |
 
-## 현재 제출 모델 (2차)
+## 현재 제출 모델 (3차, `mpsenet_v3`)
+
+2차 모델에서 이어 학습하면서 **정상 광대역 잡음**(기계음·바람·조종석처럼 꾸준한 잡음)을 보강했습니다. 다른 조들이 히든 테스트에서 가장 약한 조건으로 꼽은 잡음입니다.
+모델 구조, TTA, PCS, 실행 방법은 2차와 같고 가중치만 바뀌었습니다.
+
+| 항목 | 값 |
+| :--- | :--- |
+| 시작 가중치 | 2차 제출 `mpsenet_gen_all` |
+| 추가 학습 | 5 epoch(미리 고정), 학습셋 전체 + 검증셋. 2차 레시피에 **합성 유색 잡음 15%**(분홍·갈색·청색·무작위 대역 통과 백색, 절반은 느린 진폭 변조)와 **잡음 범주 균형**(학습 잡음을 범주 빈도^-0.5 가중치로 뽑음)을 더함 |
+| 가중치 | 마지막 EMA. `weights/mpsenet_v3.pt` (Git LFS), 설정 `weights/mpsenet_v3.json` (TTA 8회 + PCS 0.4) |
+| **val-OOD PESQ-WB** | **3.0706** (2차 3.0425, 차이 +0.028 [95% CI +0.020, +0.038]). 둘 다 검증 음성을 학습해 낙관적인 값 |
+| 공정 비교 | 검증셋을 학습하지 않은 조건(`mpsenet_gen`에서 같은 레시피, seed 2개 평균): val-OOD +0.014 [+0.008, +0.022], 정상 광대역 확인셋 +0.085. 이어 학습만 한 대조군 대비 val-OOD는 차이 없음(−0.002), 정상 광대역은 +0.054 |
+| 시도했지만 쓰지 않은 것 | MossFormerGAN(공개 가중치) 출력 앙상블: CPU 시간 안에서 +0.004로 기준 미달. 입력 음량 정규화: MP-SENet이 내부에서 음량을 맞춰 효과 없음 |
+| CPU 추론 | 파일당 약 11.4초(검증 164개 1,873초, TTA 8회). 형식 검사 통과 |
+
+기록은 `experiments/RESULTS.md`의 "3회차" 절, 계획은 `HANDOFF_3회차_실험계획_수정본.md`.
+
+## 2차 제출 모델 (`mpsenet_gen_all`, 태그 `submission-2`)
 
 1차 결과(히든 3.0643)가 검증 점수(3.51)보다 크게 낮았습니다. 검증셋 잡음의 87%가 학습셋과 겹쳐, 검증 점수가 처음 듣는 잡음에 대한 성능을 재지 못했기 때문입니다.
 2차는 **처음 듣는 잡음에 대한 일반화**를 목표로 다시 학습했습니다.
@@ -122,7 +139,7 @@ TTA(8회 복원)를 켜 두었기 때문에 CPU에서 오래 걸립니다. 진�
 python infer.py
 ```
 
-- 기본 경로: 입력 `./input/`, 출력 `./output/`, 설정 `./weights/mpsenet_gen_all.json`
+- 기본 경로: 입력 `./input/`, 출력 `./output/`, 설정 `./weights/mpsenet_v3.json`
 - 다른 경로: `python infer.py --input <입력 폴더> --output <출력 폴더> --device cpu`
 - noisy 입력과 저장된 가중치만 사용하며, 추가 다운로드가 없습니다. 파일마다 하나씩(batch 1) 처리합니다.
 - 설정 JSON의 `"tta"`를 지우면 1회 복원으로 8배 빨라집니다. `"weights"`를 목록으로 쓰면 여러 가중치의 출력을 평균합니다.
@@ -138,7 +155,7 @@ python selftest_validation.py --data-root <배포 데이터 폴더> --config wei
 python evaluate.py --model mpsenet --ckpt weights/mpsenet_final.pt --by-noise   # PCS·TTA 없이 모델만
 ```
 
-기본 설정(`mpsenet_gen_all`)은 검증셋을 학습했으므로 이 점수는 형식 검사용 참고값이고, 처음 듣는 잡음 성능은 val-OOD(`scripts/score_submission.py`)로 봅니다.
+기본 설정(`mpsenet_v3`)은 검증셋을 학습했으므로 이 점수는 형식 검사용 참고값이고, 처음 듣는 잡음 성능은 val-OOD(`scripts/score_submission.py`)로 봅니다.
 
 `selftest_validation.py`는 검증 noisy 164개를 임시 `input/`에 복사하고 `infer.py`를 실행한 뒤, 저장된 `output/` WAV를 clean과 비교해 평균 PESQ-WB·SNR과 잡음 종류별 점수를 출력합니다.
 
@@ -188,6 +205,9 @@ bash scripts/run_gen.sh gen_initft            # 6 epoch에서 조기 종료
 python scripts/interpolate_weights.py --ft runs/gen_initft/g_ep06_ema --alpha 1.0 --out weights/mpsenet_gen.pt
 bash scripts/run_gen.sh final_all              # 최종: held-out 코드 + 검증셋 포함, 6 epoch 고정
 cp runs/final_all/g_ep06_ema weights/mpsenet_gen_all.pt
+bash scripts/run_gen.sh s3_ctrl s3_cb_s1 s3_cb_s2   # 3차 3단계: 이어 학습 대조군 + 유색 잡음·범주 균형 seed 2개 (mpsenet_gen에서)
+bash scripts/run_gen.sh s3_final             # 3차 최종: mpsenet_gen_all에서 5 epoch, 학습셋 전체 + 검증셋
+cp runs/s3_final/g_ep05_ema weights/mpsenet_v3.pt
 ```
 
 결과는 `runs/<실험 이름>/`에 저장됩니다(`g_best`, `history.csv`, `summary.json`, `train.log`). 제출할 가중치는 `weights/`로 복사하고 같은 이름의 `.json` 설정을 함께 둡니다.

@@ -22,6 +22,7 @@ if __name__ == "__main__":
     p.add_argument("--data-root", type=Path, default=REPO / "data")
     p.add_argument("--split", default="val_ood")
     p.add_argument("--no-tta-pcs", action="store_true", help="1회 복원, PCS 없이")
+    p.add_argument("--csv", type=Path, help="파일별 PESQ 저장 경로(부트스트랩 비교용, scripts/bootstrap_ci.py)")
     a = p.parse_args()
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     models, cfg = infer.load_model(a.config, dev)
@@ -31,6 +32,8 @@ if __name__ == "__main__":
     out = np.stack([infer.enhance(models, x, dev, pcs, tta) for x in noisy])
     s = np.array(pesq_wb_many(clean, out))
     m = d.manifest.assign(pesq=s)
+    if a.csv:
+        m[["segment_id", "noise_collection", "target_snr_db", "pesq"]].to_csv(a.csv, index=False)
     print(f"{a.config.name} | {a.split} {len(s)}쌍 | TTA {tta} PCS {pcs} | PESQ-WB {s.mean():.4f} | "
           f"SNR {np.mean([snr_db(c, o) for c, o in zip(clean, out)]):.2f} dB")
     print("  출처별:", m.groupby("noise_collection").pesq.mean().round(3).to_dict())
