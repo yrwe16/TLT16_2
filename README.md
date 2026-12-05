@@ -27,7 +27,7 @@
 | 시도했지만 쓰지 않은 것 | MossFormerGAN(공개 가중치) 출력 앙상블: CPU 시간 안에서 +0.004로 기준 미달. 입력 음량 정규화: MP-SENet이 내부에서 음량을 맞춰 효과 없음 |
 | CPU 추론 | 파일당 약 11.4초(검증 164개 1,873초, TTA 8회). 형식 검사 통과 |
 
-기록은 `experiments/RESULTS.md`의 "3회차" 절, 계획은 `HANDOFF_3회차_실험계획_수정본.md`.
+기록은 `experiments/RESULTS.md`의 "3회차" 절.
 
 ## 2차 제출 모델 (`mpsenet_gen_all`, 태그 `submission-2`)
 

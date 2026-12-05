@@ -1,5 +1,5 @@
 """두 설정의 파일별 PESQ(score_submission.py --csv)로 차이(B − A)의 쌍대 부트스트랩 95% 신뢰구간을 낸다.
-채택 기준: 구간 하한 > 0 (HANDOFF_3회차_실험계획_수정본.md 3절).
+채택 기준: 구간 하한 > 0.
 
 예) python scripts/bootstrap_ci.py runs/score/gen.csv runs/score/new.csv [--subset splits/val_ood_half_b.txt]
 """

@@ -51,3 +51,8 @@ desktop.ini
 
 # 외부 코드·가중치 원본(검토 후 필요한 것만 src/, weights/로 옮김)
 external/
+
+# 계획·정리 문서(로컬 전용)
+HANDOFF_*.md
+ROADMAP_*.md
+experiments/2차_결과_정리.md
