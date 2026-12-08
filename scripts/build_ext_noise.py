@@ -4,6 +4,8 @@ val-OOD 예약분(Zeroth test 화자, ESC-50 fold 5, DEMAND PCAFETER·PRESTO·PS
 - babble: Zeroth train 화자 중 splits/zeroth_babble_speakers.txt의 25명. 화자 수 80% U{3..20}, 20% U{20..100}
 - esc50 : ESC-50 fold 1~4, 50개 범주 전부. 소리 있는 부분만 이어 붙여 2초씩 자른다
 - demand: DEMAND 16 kHz ch01, 예약 4곳을 뺀 13곳
+- fsd50k: FSD50K eval 중 splits/fsd50k_noise_clips.txt(사람 목소리·음악·ESC-50 출처·NOISEX 제외),
+          splits/fsd50k_overlap_hits.txt(학습 잡음과 파형 일치)도 뺀다. 클립당 2초 구간 최대 4개
 처음 실행할 때 Zeroth 화자를 25(babble)/80(clean)으로 나눠 splits/에 저장한다(seed 고정).
 
 예) python scripts/build_ext_noise.py babble esc50 demand
@@ -100,9 +102,21 @@ def build_demand():
     return np.concatenate(out)
 
 
+def build_fsd50k(per_clip=4):
+    keep = set((SPLITS / "fsd50k_noise_clips.txt").read_text(encoding="utf-8").split())
+    hits = SPLITS / "fsd50k_overlap_hits.txt"
+    if hits.exists():
+        keep -= {l.split("	")[0] for l in hits.read_text(encoding="utf-8").splitlines() if l}
+    out = []
+    for fn in sorted(keep, key=int):
+        x, sr = sf.read(EXT / "fsd50k/FSD50K.eval_audio" / f"{fn}.wav", dtype="float32", always_2d=True)
+        out.append(chunks(active(to16k(x.mean(1), sr)))[:per_clip].astype(np.float16))
+    return np.concatenate(out)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("names", nargs="+", choices=["babble", "esc50", "demand"])
+    p.add_argument("names", nargs="+", choices=["babble", "esc50", "demand", "fsd50k"])
     a = p.parse_args()
     for name in a.names:
         c = norm(globals()[f"build_{name}"]().astype(np.float32))

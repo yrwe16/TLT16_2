@@ -29,7 +29,9 @@ if __name__ == "__main__":
     pcs, tta = (None, None) if a.no_tta_pcs else (cfg.get("pcs_alpha"), cfg.get("tta"))
     d = PairedSpeech(a.data_root, a.split, REPO / "cache")
     noisy, clean = d.waveforms[:, 0].numpy(), d.waveforms[:, 1].numpy()
-    out = np.stack([infer.enhance(models, x, dev, pcs, tta) for x in noisy])
+    blend = () if a.no_tta_pcs else cfg["blend_models"]
+    domain = cfg.get("blend_domain", "wave")
+    out = np.stack([infer.enhance(models, x, dev, pcs, tta, blend, domain, cfg["fusion_model"], cfg["postnet_model"]) for x in noisy])
     s = np.array(pesq_wb_many(clean, out))
     m = d.manifest.assign(pesq=s)
     if a.csv:

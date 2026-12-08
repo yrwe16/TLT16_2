@@ -3,3 +3,7 @@
 torch==2.15.0
 numpy==2.5.5
 soundfile==0.14.0
+# TF-Locoformer(src/tf_locoformer/, 4차 혼합 모델)에 필요
+rotary-embedding-torch==0.9.2
+einops==0.8.2
+packaging==26.3

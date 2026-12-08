@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 PY=/c/Users/user/miniconda3/envs/denoise/python.exe
 export PYTHONIOENCODING=utf-8
 for name in "$@"; do
-  INIT=external/MP-SENet/best_ckpt/g_best_dns; EXTP=0.75; PESQ=0.1; L2=1e-3; AUG=--noise-aug; SEED=1234; LR=3e-5; EP=12; PAT=6; EXCL="--exclude-noise-codes splits/heldout_codes.txt"; TRV=; COL=0; BAL=0
+  INIT=external/MP-SENet/best_ckpt/g_best_dns; EXTP=0.75; PESQ=0.1; L2=1e-3; AUG=--noise-aug; SEED=1234; LR=3e-5; EP=12; PAT=6; EXCL="--exclude-noise-codes splits/heldout_codes.txt"; TRV=; COL=0; BAL=0; EXTN=
   case $name in
     gen_base) ;;
     gen_noext) EXTP=0 ;;
@@ -32,13 +32,17 @@ for name in "$@"; do
     s3_cb_s2) INIT=weights/mpsenet_gen.pt; EP=6; PAT=100; SEED=12; COL=0.15; BAL=0.5 ;;
     # 3회차 최종: 2차 제출 mpsenet_gen_all(전체 데이터)에서 s3_cb 레시피로 5 epoch(3단계 평가가 ep05), 학습셋 전체 + 검증셋
     s3_final) INIT=weights/mpsenet_gen_all.pt; EP=5; PAT=100; SEED=11; COL=0.15; BAL=0.5; EXCL=; TRV=--train-on-validation ;;
+    # 4회차: s3_cb_s1과 같고 FSD50K eval 잡음(사람·음악·ESC 출처·NOISEX 제외, 학습 잡음과 파형 일치 0건)만 추가. 대조군 = s3_cb_s1
+    s4_fsd) INIT=weights/mpsenet_gen.pt; EP=6; PAT=100; SEED=11; COL=0.15; BAL=0.5; EXTN=cache/noise_fsd50k_32000.npy:0.35 ;;
+    # 4회차 최종: s3_final과 같고 FSD50K만 추가(s4_fsd ep05가 s3_cb_s1 ep05 대비 val-OOD +0.0076 [+0.0036, +0.0118])
+    s4_final) INIT=weights/mpsenet_gen_all.pt; EP=5; PAT=100; SEED=11; COL=0.15; BAL=0.5; EXCL=; TRV=--train-on-validation; EXTN=cache/noise_fsd50k_32000.npy:0.35 ;;
     *) echo "unknown $name"; exit 1 ;;
   esac
   $PY -u finetune_mpsenet.py --run-name $name --init $INIT \
     --batch-size 1 --grad-accum 4 --seed $SEED --epochs $EP --steps-per-epoch 1500 --lr $LR --lr-decay 0.985 \
     $EXCL $TRV --remix-prob 1.0 \
     --ext-speech cache/zeroth80_32000.npy --ext-prob 0.5 \
-    --ext-noise cache/noise_babble_32000.npy:0.4 cache/noise_esc50_32000.npy:0.25 cache/noise_demand_32000.npy:0.35 \
+    --ext-noise cache/noise_babble_32000.npy:0.4 cache/noise_esc50_32000.npy:0.25 cache/noise_demand_32000.npy:0.35 $EXTN \
     --ext-noise-prob $EXTP $AUG --colored-noise-prob $COL --noise-balance-power $BAL --l2sp-weight $L2 --metric-weight 0.05 --pesq-loss-weight $PESQ \
     --ema-decay 0.999 --save-every-epoch --val-data-root data --val-split val_unseen --monitor-split val_ood \
     --patience $PAT > runs/$name.out 2>&1 || echo "$name failed" >> runs/gen_failures.txt

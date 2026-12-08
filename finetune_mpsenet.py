@@ -50,6 +50,11 @@ DEFAULT_DATA_ROOT = Path(r"C:\deep_learning_noise_reduction_challenge")  # 개�
 
 
 def parse_args():
+    return build_parser().parse_args()
+
+
+def build_parser():
+    """finetune_tflocoformer.py가 같은 데이터 옵션을 쓰도록 parser만 따로 둔다."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT)
     p.add_argument("--init", type=Path, default=REPO / "external/MP-SENet/best_ckpt/g_best_dns")
@@ -87,7 +92,7 @@ def parse_args():
     p.add_argument("--monitor-split", default=None, help="예: val_ood (기록만)")
     p.add_argument("--patience", type=int, default=8, help="검증 PESQ 개선 없이 기다릴 epoch")
     p.add_argument("--pesq-workers", type=int, default=12)
-    return p.parse_args()
+    return p
 
 
 def neg_si_sdr(ref, est, eps=1e-8):

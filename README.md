@@ -8,11 +8,32 @@
 | 항목 | 값 |
 | :--- | :--- |
 | 팀명 | 저희가왜마지막이조 |
-| 제출 회차 | 3차 (1차: 태그 `submission-1`, 히든 테스트 3.0643 / 2차: 태그 `submission-2`) |
+| 제출 회차 | 3차 (1차: 태그 `submission-1`, 히든 테스트 3.0643 / 2차: 태그 `submission-2`). 3차 후보였던 `mpsenet_v3`는 이 판으로 교체 |
 | 제출 버전 | git 태그 `submission-3` (`git checkout submission-3`) |
 | 실행 | `pip install -r requirements.txt` 후 `python infer.py` (자세한 내용은 1·2절) |
 
-## 현재 제출 모델 (3차, `mpsenet_v3`)
+## 현재 제출 모델 (3차, `mpsenet_v5_fusion_lt4_joint`)
+
+`mpsenet_v3`(이전 3차 후보) MP-SENet에 **구조가 다른 사전학습 모델 TF-Locoformer**를 섞었습니다. 같은 구조끼리의 앙상블·모델 수프는 효과가 없었지만(+0.001), 구조가 다른 모델은 서로 다른 곳에서 틀리므로 섞으면 오류가 줄어듭니다.
+
+| 항목 | 값 |
+| :--- | :--- |
+| 주 모델 | `weights/mpsenet_v5.pt`, TTA 8회. `mpsenet_v3` 학습(`s3_final`)과 같은 레시피에 **외부 잡음 FSD50K**(eval 분할 5,695클립, 사람 목소리·음악·ESC-50 출처·NOISEX 제외, 학습 잡음과 파형 일치 0건)를 비중 0.35로 추가해 `mpsenet_gen_all`에서 5 epoch 학습(`scripts/run_gen.sh s4_final`) |
+| FSD50K 효과 | 검증셋을 학습하지 않은 공정 비교(`s4_fsd` vs `s3_cb_s1`, ep05): val-OOD +0.0076 [95% CI +0.0036, +0.0118], 주로 ESC-50 +0.019. 최종 설정에서는 이전판 `mpsenet_v4_fusion`(주 모델 v3) 3.2406 대비 3.2412로 구분되지 않음(+0.0005 [−0.0017, +0.0028]) |
+| 혼합 모델 | **TF-Locoformer** (Saijo et al., IWAENC 2024, MERL). DNS-Interspeech2020으로 학습된 공개 가중치를 미세조정 없이 사용, TTA 4회(시프트 0·64 샘플 × 입력 극성 반전; 반전 2회만 쓴 판보다 val-OOD +0.0032 [+0.0009, +0.0055], 교차 평가 +0.0043). 코드 `src/tf_locoformer/`(원본 그대로), 래퍼 `src/tflocoformer.py`, 가중치 `weights/tflocoformer_dns.pt` (Git LFS). 코드·가중치 모두 Apache-2.0 |
+| 섞는 방법 | TF-Locoformer 출력 크기를 MP-SENet 출력에 맞춘 뒤 **STFT 크기 영역**에서 `0.6·|MP-SENet| + 0.4·|TF-Locoformer|`(위상은 복소 가중합의 위상), 그다음 PCS 0.4. 설정 `weights/mpsenet_v4_mag_lt2.json`의 `"blend"`, `"blend_domain": "mag"` |
+| 학습형 융합망 | 위 고정 비율 0.4 대신 **STFT 칸마다 비율을 정하는 작은 CNN**(`src/fusion.py`, 약 5천 파라미터, `weights/fusion_v5_lt4.pt`). 입력은 두 출력과 noisy의 STFT 크기(정답 미사용), 손실은 PESQ 손실. v5 TTA8 출력과 TF-Locoformer TTA4 출력으로 val-OOD 328쌍에서 학습(`scripts/train_fusion.py`). 설정 `weights/mpsenet_v5_fusion_lt4.json`의 `"fusion"` |
+| 비율 선택 | val-OOD를 고정 seed로 반씩 나눠, 앞 절반에서 0.1~0.7 중 0.4를 고르고 뒤 절반에서 확인 |
+| 잔차형 PostNet | 융합 스펙트럼에 **칸별 이득(±12 dB)을 곱하는 CNN**(`src/fusion.py` PostNet, `weights/postnet_v5_lt4_12db.pt`, PCS 앞). 입력은 두 출력·noisy·융합 출력의 STFT 크기(정답 미사용). 외부 새 혼합 3,000개(Zeroth clean + FSD50K·ESC-50 1~4·DEMAND 13곳·babble)로만 PESQ 손실 학습, val-OOD는 평가에만 씀(`runs/session_1206/postnet.py`). val-OOD 교차 평가 융합 3.2158 → **3.5860**(+0.3702 [+0.3459, +0.3945]), 제출 경로 재현 3.2444 → **3.6029**. PESQ만 최적화하므로 SI-SDR은 약 13 dB 떨어짐(음색을 PESQ에 유리하게 바꿈, 팀 결정). 설정 `"postnet"` |
+| 공동 미세조정 | 융합망 + PostNet을 외부 혼합 11,700개에 PESQ 손실로 함께 미세조정(lr 1e-4), 150 step마다 외부 held-out 300개의 실제 PESQ로 step 300 선택(`runs/session_1206/joint.py`, `weights/fusion_v5_lt4_joint.pt`, `weights/postnet_v5_lt4_joint.pt`). val-OOD 3겹 교차 평가(겹별 융합망에서 같은 절차, 세 겹 모두 step 300) 3.5884 → **3.5994**(+0.0110 [+0.0072, +0.0146]). 제출 경로 val-OOD는 3.6019(pn12 3.6029와 −0.0009 [−0.0056, +0.0038]): 원래 융합망이 val-OOD로 학습돼 이 값은 원래 망에 유리하므로 교차 평가로 판단 |
+| **val-OOD PESQ-WB** | 고정 비율(`mpsenet_v4_mag_lt2`) **3.1888** (`mpsenet_v3` 3.0706, 파형 혼합판 3.1751보다 뒤 절반 +0.0133 [95% CI +0.0100, +0.0169]). 융합망은 val-OOD로 학습했으므로 **잡음이 겹치지 않게 나눈 3겹 교차 평가**로 잼: 3.2131, 고정 비율보다 +0.0243 [+0.0152, +0.0348], 세 겹 모두 하한>0. 검증 음성을 학습한 3차 모델이라 낙관적인 값 |
+| 공정 비교 | 검증셋을 학습하지 않은 `mpsenet_gen`에 같은 방법: 3.0272 → 3.1496 (+0.122, 뒤 절반 +0.127). 잡음 출처별로는 DNS 학습 잡음에 없는 babble에서 가장 크게 오름(+0.13) |
+| 시도했지만 쓰지 않은 것 | MossFormerGAN(공개 가중치) 추가: 2개 혼합 +0.006, TF-Locoformer와 3개 혼합은 오히려 −0.012. 주파수 대역별 혼합 비율 +0.002(유의하지 않음). PCS 강도 0~0.7 재선정: 0.4 유지. TF-Locoformer 미세조정: 단독 +0.10이지만 혼합 −0.019(두 모델이 비슷해짐). ZipEnhancer(Apache-2.0) 세 번째 모델: 단독 2.67, 혼합 하락. 12/6(CPU 시간 제한 없음 확인 후): TF-Locoformer TTA 8회는 4회와 같음(+0.0001), MP-SENet TTA 16회 효과 없음, PCS 강도 0.3~0.7 재선정에서 0.4 유지, MossFormerGAN·SEMamba(MIT, `ckpts/vd.pth`, Mamba 블록을 순수 PyTorch로 재구현해 이식, 단독 2.70)를 융합망 세 번째 입력으로 넣어도 구분 안 됨 |
+| CPU 추론 | 파일당 약 28.9초(검증 164개 4,742초, 융합망·PostNet 추가분은 무시할 수준; Loco TTA 2판 20.3초, `mpsenet_v3` 11.4초). 테스트 483개 약 3.9시간. 형식 검사 통과, 검증 PESQ-WB 3.8939(pn12판 3.8881, PostNet 전 3.5978, Loco TTA 2판 3.5963, v3 융합판 3.5927, `mpsenet_v3` 3.5247, 검증셋을 학습해 참고값) |
+
+기록은 `experiments/RESULTS.md`의 "3회차 1단계-B" 절과 12/5~12/6 4차 로드맵 2단계 항목.
+
+## 이전 3차 후보 (`mpsenet_v3`, 현재 3차 제출로 교체됨)
 
 2차 모델에서 이어 학습하면서 **정상 광대역 잡음**(기계음·바람·조종석처럼 꾸준한 잡음)을 보강했습니다. 다른 조들이 히든 테스트에서 가장 약한 조건으로 꼽은 잡음입니다.
 모델 구조, TTA, PCS, 실행 방법은 2차와 같고 가중치만 바뀌었습니다.
@@ -113,7 +134,7 @@ pip install -r requirements.txt       # torch 2.15.0(CPU), numpy 2.5.5, soundfil
 # pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132
 ```
 
-추론은 `torch`, `numpy`, `soundfile`만 씁니다. `weights/*.pt`가 수백 바이트짜리 텍스트라면 LFS 파일을 아직 받지 않은 것이니 `git lfs pull`을 실행하세요.
+추론은 `torch`, `numpy`, `soundfile`과 TF-Locoformer용 `rotary-embedding-torch`, `einops`, `packaging`만 씁니다. `weights/*.pt`가 수백 바이트짜리 텍스트라면 LFS 파일을 아직 받지 않은 것이니 `git lfs pull`을 실행하세요.
 
 ### 설치 (학습·평가까지)
 
@@ -128,10 +149,10 @@ pip install -r requirements-train.txt   # + pandas 3.1.1, pesq 0.0.4
 
 | 장치 | 파일당 | 483개 |
 | :--- | :--- | :--- |
-| CPU (12스레드, 측정) | 약 11.7초 | 약 1시간 34분 |
+| CPU (12스레드, 측정) | 약 15.5초 | 약 2시간 5분 |
 | GPU (RTX 4090, 측정) | 약 0.26초 | 약 2분 |
 
-TTA(8회 복원)를 켜 두었기 때문에 CPU에서 오래 걸립니다. 진행 상황은 50개마다 출력됩니다.
+TTA(8회 복원)와 TF-Locoformer 혼합 때문에 CPU에서 오래 걸립니다. 진행 상황은 50개마다 출력됩니다.
 
 ## 2. 추론 (제출 형식)
 
@@ -139,10 +160,10 @@ TTA(8회 복원)를 켜 두었기 때문에 CPU에서 오래 걸립니다. 진�
 python infer.py
 ```
 
-- 기본 경로: 입력 `./input/`, 출력 `./output/`, 설정 `./weights/mpsenet_v3.json`
+- 기본 경로: 입력 `./input/`, 출력 `./output/`, 설정 `./weights/mpsenet_v5_fusion_lt4_joint.json`
 - 다른 경로: `python infer.py --input <입력 폴더> --output <출력 폴더> --device cpu`
 - noisy 입력과 저장된 가중치만 사용하며, 추가 다운로드가 없습니다. 파일마다 하나씩(batch 1) 처리합니다.
-- 설정 JSON의 `"tta"`를 지우면 1회 복원으로 8배 빨라집니다. `"weights"`를 목록으로 쓰면 여러 가중치의 출력을 평균합니다.
+- 설정 JSON의 `"tta"`를 지우면 1회 복원으로 8배 빨라집니다. `"weights"`를 목록으로 쓰면 여러 가중치의 출력을 평균합니다. `"blend"`는 구조가 다른 모델을 주어진 비율로 섞습니다. 공동 미세조정 전 PostNet판은 `--config weights/mpsenet_v5_fusion_lt4_pn12.json`, PostNet 없는 판은 `--config weights/mpsenet_v5_fusion_lt4.json`, TF-Locoformer TTA 2회판은 `--config weights/mpsenet_v5_fusion.json`, 주 모델 v3 융합판은 `--config weights/mpsenet_v4_fusion.json`, 융합망 없는 고정 비율판은 `--config weights/mpsenet_v4_mag_lt2.json`, 파형 혼합판은 `--config weights/mpsenet_v4.json`, 3차 설정만 쓰려면 `--config weights/mpsenet_v3.json`.
 - 처리 후 **파일명 일치, 누락/추가 WAV, 16 kHz 모노, 표본 수, NaN/Inf**를 자동 검사합니다. 하나라도 어긋나면 오류 목록을 출력하고 종료 코드 1로 끝납니다.
 - `output/`에 입력에 없는 이전 WAV가 남아 있으면 실행을 멈춥니다. 지운 뒤 다시 실행하세요.
 - 1차 제출 모델은 `--config weights/mpsenet_trval.json`, 검증셋을 학습하지 않은 1차 방법은 `--config weights/mpsenet_final.json`.
@@ -155,7 +176,7 @@ python selftest_validation.py --data-root <배포 데이터 폴더> --config wei
 python evaluate.py --model mpsenet --ckpt weights/mpsenet_final.pt --by-noise   # PCS·TTA 없이 모델만
 ```
 
-기본 설정(`mpsenet_v3`)은 검증셋을 학습했으므로 이 점수는 형식 검사용 참고값이고, 처음 듣는 잡음 성능은 val-OOD(`scripts/score_submission.py`)로 봅니다.
+기본 설정(`mpsenet_v5_fusion_lt4_joint`)의 MP-SENet은 검증셋을 학습했으므로 이 점수는 형식 검사용 참고값이고, 처음 듣는 잡음 성능은 val-OOD(`scripts/score_submission.py`)로 봅니다.
 
 `selftest_validation.py`는 검증 noisy 164개를 임시 `input/`에 복사하고 `infer.py`를 실행한 뒤, 저장된 `output/` WAV를 clean과 비교해 평균 PESQ-WB·SNR과 잡음 종류별 점수를 출력합니다.
 
@@ -206,7 +227,7 @@ python scripts/interpolate_weights.py --ft runs/gen_initft/g_ep06_ema --alpha 1.
 bash scripts/run_gen.sh final_all              # 최종: held-out 코드 + 검증셋 포함, 6 epoch 고정
 cp runs/final_all/g_ep06_ema weights/mpsenet_gen_all.pt
 bash scripts/run_gen.sh s3_ctrl s3_cb_s1 s3_cb_s2   # 3차 3단계: 이어 학습 대조군 + 유색 잡음·범주 균형 seed 2개 (mpsenet_gen에서)
-bash scripts/run_gen.sh s3_final             # 3차 최종: mpsenet_gen_all에서 5 epoch, 학습셋 전체 + 검증셋
+bash scripts/run_gen.sh s3_final             # mpsenet_v3: mpsenet_gen_all에서 5 epoch, 학습셋 전체 + 검증셋
 cp runs/s3_final/g_ep05_ema weights/mpsenet_v3.pt
 ```
 
@@ -259,6 +280,8 @@ src/discriminator.py     PESQ 메트릭 판별기(원본 MIT 코드)
 src/pcs.py               PCS 후처리
 src/torch_pesq/          미분 가능한 PESQ 손실(torch-pesq 0.1.2 이식, MIT, scipy·torchaudio 의존 제거)
 src/models.py            예제 MaskCNN
+src/tflocoformer.py      TF-Locoformer 추론 래퍼(3차 혼합 모델)
+src/tf_locoformer/       TF-Locoformer 모델 코드(MERL 원본, Apache-2.0)
 weights/                 제출 가중치(*.pt, Git LFS)와 설정(*.json)
 ```
 
@@ -270,3 +293,4 @@ weights/                 제출 가중치(*.pt, Git LFS)와 설정(*.json)
 - Zeroth Korean: OpenSLR 40, CC BY 4.0.
 - torch-pesq: <https://github.com/audiolabs/torch-pesq> (MIT), 학습용 PESQ 손실로만 사용.
 - PCS: Chao et al., "Perceptual Contrast Stretching on Target Feature for Speech Enhancement", Interspeech 2022.
+- TF-Locoformer 코드·DNS-Interspeech2020 사전학습 가중치: Kohei Saijo et al., "TF-Locoformer: Transformer with Local Modeling by Convolution for Speech Separation and Enhancement", IWAENC 2024. <https://github.com/merlresearch/tf-locoformer>, Apache-2.0 (가중치 포함, 저장소 `.reuse/dep5`).
