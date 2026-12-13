@@ -1,0 +1,71 @@
+{
+ "model": "mpsenet",
+ "model_kwargs": {},
+ "weights": "mpsenet_e5.pt",
+ "pcs_alpha": 0.4,
+ "sample_rate": 16000,
+ "validation_pesq_wb": null,
+ "validation_pesq_wb_without_pcs": null,
+ "lineage": [
+  "MP-SENet (Lu et al. 2023, MIT) public DNS checkpoint g_best_dns: zero-shot 3.1757",
+  "runs/ft_dns_remix_disc: fine-tuned on our train set, dynamic remix 0.5, metric discriminator 0.05: 3.2936",
+  "runs/ft_ext_zeroth: + Zeroth Korean (OpenSLR 40, CC BY 4.0) clean speech mixed with our train noise, ext 0.5: 3.3356 (epoch 26)",
+  "runs/ft_ext_pesqloss: + differentiable PESQ loss 0.1 (torch-pesq, MIT), lr 4e-5, decay 0.985: 3.4529 (epoch 19)",
+  "runs/final_all (2nd submission): gen_initft recipe fixed in advance (from ft_ext_pesqloss, 6 epochs, last-epoch EMA, no early stopping), now on ALL train noise codes + original validation set (1460 pairs, TA-allowed), Zeroth 80 speakers clean 50%, external noise 75% (synthetic Zeroth babble 0.4 / ESC-50 folds 1-4 0.25 / DEMAND 13 envs 0.35), noise augmentation, L2-SP 1e-3, PESQ loss 0.1, metric 0.05, EMA 0.999, batch 1 x grad-accum 4, lr 3e-5",
+  "runs/s4_final (3rd submission): s3_final recipe unchanged (from mpsenet_gen_all, 5 epochs, last-epoch EMA, seed 11, ALL train codes + original validation) + FSD50K eval-split noise as a 4th external source (weight 0.35; 5,695 clips without human-voice/music labels, ESC-50 source IDs or NOISEX mentions; waveform overlap with our train noise checked: 0 hits), CC0/CC-BY/CC-BY-NC/Sampling+",
+  "fair check (validation not trained, from mpsenet_gen, ep05, seed 11): val-OOD TTA8+PCS 3.0488 vs s3_cb_s1 3.0412 (+0.0076, CI [+0.0036, +0.0118]); ESC-50 +0.019, no loss on babble/DEMAND",
+  "val-OOD reserved noise (ESC-50 fold 5, DEMAND 4 envs, babble from held-out speakers) never trained",
+  "PCS alpha 0.4 + TTA (shifts 0/25/50/75 x polarity flip, 8 passes), chosen on val-OOD with gen_initft (scripts/tune_postproc.py)",
+  "E3 (runs/session_1208/e3.py): MP-SENet v5, the fusion net and the PostNet fine-tuned end to end through PCS on the lf external mixes; see note_e3",
+  "E5 (runs/session_1208/e5.py): E3 step 1100 trained further on six more external datasets; see note_e5"
+ ],
+ "training": {
+  "loss": "MP-SENet losses + metric 0.05 + PESQ loss 0.1 + L2-SP 1e-3",
+  "optimizer": "AdamW lr 3e-5 betas (0.8, 0.99), ExponentialLR 0.985/epoch, EMA decay 0.999",
+  "batch_size": 1,
+  "segment_samples": 32000,
+  "snr_range_db": [
+   -5,
+   20
+  ],
+  "steps_per_epoch": 1500,
+  "device": "NVIDIA GeForce RTX 4090",
+  "torch": "2.15.0+cu132",
+  "grad_accum": 4
+ },
+ "tta": {
+  "shifts": [
+   0,
+   25,
+   50,
+   75
+  ],
+  "flip": true
+ },
+ "validation_pesq_wb_note": "val-OOD TTA8+blend0.4+PCS0.4: 3.1751 vs mpsenet_v3 3.0706 (+0.1045, CI [+0.092, +0.118]; half b +0.109); optimistic like v3 because val-OOD clean speech was trained. Fair check from mpsenet_gen (validation not trained): 3.0272 -> 3.1496 (+0.122, half b +0.127). See experiments/RESULTS.md 3rd-round step 1-B",
+ "blend": [
+  {
+   "model": "tflocoformer",
+   "weights": "loco_v5data.pt",
+   "weight": 0.4,
+   "tta": {
+    "shifts": [
+     0,
+     64
+    ],
+    "flip": true
+   }
+  }
+ ],
+ "blend_domain": "mag",
+ "fusion": "fusion_e5.pt",
+ "note_loco": "loco_v5data.pt: TF-Locoformer fine-tuned from the public DNS checkpoint with the mpsenet_v5 data recipe (finetune_tflocoformer.py, 6 epochs x 1500 steps, lr 3e-5, train+validation, Zeroth 80 clean 0.5, external noise babble 0.4/ESC-50 folds 1-4 0.25/DEMAND 13 envs 0.35/FSD50K 0.35 at prob 0.75, colored noise 0.15, balance 0.5, L2-SP 1e-3, PESQ loss 0.1, EMA 0.999); last-epoch EMA fixed in advance. val-OOD (monitor only) 2.926 -> 3.128",
+ "note_fusion": "TF-Locoformer TTA x4 (shifts 0/64 x flip); fusion net retrained (same procedure as the 3rd submission) on mpsenet_v5 TTA8 + loco_v5data TTA4 val-OOD outputs",
+ "postnet": "postnet_e5.pt",
+ "postnet_max_db": 12.0,
+ "note_postnet": "Residual PostNet (src/fusion.py) multiplies the fused spectrum by a per-bin gain within +-12 dB before PCS. Trained only on 3,000 new external mixes (Zeroth 80-speaker clean + FSD50K/ESC-50 folds 1-4/DEMAND 13 envs/babble, SNR U[-2,17]) with the torch-pesq loss alone, frozen fusion_lf inputs, epoch 8 chosen on 300 held-out external mixes (real PESQ 3.9273). Optimizes PESQ only: SI-SDR drops by about 13 dB (spectral reshaping); chosen by the team to maximize PESQ-WB.",
+ "note_joint": "Start point of E3 (lf). Fusion net and PostNet fine-tuned together (from fusion_lf + its PostNet) on 11,700 external mixes with the torch-pesq loss, lr 1e-4, batch 8; step 750 chosen by real PESQ on 300 held-out external mixes (3.9357). Pipeline: retrain_loco.py (valood -> fusion -> regen -> pn -> joint)",
+ "note_indep": "Start point of E3 (lf), not E3 itself. Independent set (1,280 pairs: LibriSpeech test-clean / Zeroth test speakers, train noise vs unused noise incl. LibriSpeech babble and unused FSD50K clips), lf - 3rd submission, paired bootstrap 95% CI: all +0.021 [+0.012, +0.030]; seen noise -0.009 [-0.014, -0.004]; unseen +0.050 [+0.034, +0.067]; LibriSpeech babble +0.104 [+0.077, +0.132]",
+ "note_e3": "Start point of E5 (E3 step 1100), not E5 itself. From loco_lf_fusion.json: mpsenet_v5 + fusion_lf_joint + postnet_lf_joint trained together, TF-Locoformer frozen (stored TTA4 outputs), MP-SENet without TTA, 11,700 external mixes (no validation clean, no val-OOD noise), loss = level-patched torch-pesq + 1.0 x compressed complex MSE of the MP-SENet output, Adam lr 3e-5 (MP-SENet) / 1e-4 (fusion, PostNet), batch 8, 1,462 steps, step 1100 chosen by real PESQ (TTA8) on 300 held-out external mixes (3.9630, start 3.9357). Missed the preset +0.03 stop gate; training was continued by team decision. Paired bootstrap 95% CI vs 3rd submission: independent set +0.059 [+0.050, +0.068], val-OOD +0.067 [+0.056, +0.078], val_seen +0.018 [+0.013, +0.025]; vs lf: +0.038, +0.043, +0.034.",
+ "note_e5": "From e3_fusion.json: MP-SENet, fusion net and PostNet trained together for 6 h, TF-Locoformer frozen (TTA4 computed on the fly), MP-SENet without TTA, new mixes every step. Noise: CochlScene 30%, VocalSound 25% (speaker m2498 removed), CHiME-3 backgrounds 15%, MIMII DG 15%, previous external noise 15%; speech: FLEURS-R Korean 40%, LibriTTS-R 40%, unused Zeroth training rows 20%; SNR U[-2,17] dB. No validation clean, no val-OOD noise; waveform overlap with our noise checked (see experiments/DATA_SOURCES.md). Loss = level-patched torch-pesq + 1.0 x compressed complex MSE, Adam lr 3e-5 (MP-SENet) / 1e-4 (fusion, PostNet) with cosine decay, batch 8, 13,576 steps; step 9111 chosen by mean real PESQ on 600 held-out external mixes (3.8304 -> 3.8862, MP-SENet TTA off). Paired bootstrap 95% CI vs 3rd submission: independent set +0.084 [+0.076, +0.093], val-OOD +0.085 [+0.072, +0.099], val_seen +0.045 [+0.037, +0.053]; vs E3: +0.025, +0.018, +0.027."
+}

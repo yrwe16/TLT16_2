@@ -14,7 +14,7 @@
   하나라도 어긋나면 0이 아닌 종료 코드로 끝난다.
 
 예) python infer.py
-    python infer.py --input input --output output --config weights/mpsenet_v5_fusion_lt4_joint.json --device cpu
+    python infer.py --input input --output output --config weights/e5_fusion.json --device cpu
 """
 import argparse
 import json
@@ -39,7 +39,7 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--input", type=Path, default=REPO / "input")
     p.add_argument("--output", type=Path, default=REPO / "output")
-    p.add_argument("--config", type=Path, default=REPO / "weights" / "mpsenet_v5_fusion_lt4_joint.json")
+    p.add_argument("--config", type=Path, default=REPO / "weights" / "e5_fusion.json")
     p.add_argument("--device", default="auto", help="auto | cpu | cuda")
     return p.parse_args()
 
